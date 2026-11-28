@@ -7,10 +7,8 @@ import { Sidebar } from '@/components/Sidebar';
 import { GlassCard } from '@/components/GlassCard';
 import { StressGauge } from '@/components/StressGauge';
 import { ShapBarChart } from '@/components/ShapBarChart';
-import { LimeImpactList } from '@/components/LimeImpactList';
 import { RagInterventionCard } from '@/components/RagInterventionCard';
-import { MultimodalPanel } from '@/components/MultimodalPanel';
-import { Activity, Sparkles, Eye, TrendingUp, AlertCircle, ClipboardList } from 'lucide-react';
+import { Activity, Sparkles, Eye, TrendingUp, Layers } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useLiveData } from '@/lib/liveData';
 import Link from 'next/link';
@@ -39,15 +37,6 @@ const DEMO_RESULT = {
       { feature: 'anxiety_score', shap_value: 0.187, impact: 'increases_stress' },
       { feature: 'sleep_hours', shap_value: -0.142, impact: 'reduces_stress' },
       { feature: 'work_stress_factor', shap_value: 0.121, impact: 'increases_stress' },
-    ],
-  },
-  lime_explanation: {
-    lime_rules: [
-      { rule: 'total_pss > 22.0', weight: 0.289, effect: 'increases_stress' },
-      { rule: 'hrv_sdnn <= 48.5', weight: 0.198, effect: 'increases_stress' },
-      { rule: 'anxiety_score > 6.0', weight: 0.172, effect: 'increases_stress' },
-      { rule: 'sleep_hours <= 6.5', weight: 0.155, effect: 'increases_stress' },
-      { rule: 'sentiment_score <= 0.1', weight: 0.088, effect: 'increases_stress' },
     ],
   },
   rag_interventions: [
@@ -87,14 +76,30 @@ function PredictionContent() {
   const [result, setResult] = useState<any>(null);
   const [xai, setXai] = useState<any>(null);
   const [rag, setRag] = useState<any>(null);
+  const [latestCombined, setLatestCombined] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [isDemo, setIsDemo] = useState(false);
   const inFlight = useRef(false);
+
+  const refreshLatestCombined = useCallback(async () => {
+    try {
+      const history: any = await api.multimodalHistory(1);
+      if (!Array.isArray(history) || history.length === 0) {
+        setLatestCombined(null);
+        return;
+      }
+      const detail = await api.multimodalGet(history[0].id);
+      setLatestCombined(detail);
+    } catch {
+      // Keep the last combined result visible if a refresh fails.
+    }
+  }, []);
 
   const load = useCallback(async (showSpinner = false) => {
     if (inFlight.current) return;
     inFlight.current = true;
     if (showSpinner) setLoading(true);
+    void refreshLatestCombined();
 
     const hydrate = async (id: string): Promise<boolean> => {
       // Primary: full prediction detail endpoint (real confidence + probabilities)
@@ -115,7 +120,6 @@ function PredictionContent() {
         });
         setXai({
           top_drivers: detail.shap_explanation?.top_drivers ?? [],
-          lime_rules: detail.lime_explanation?.lime_rules ?? [],
         });
         setRag(ragResult?.interventions ?? detail.rag_interventions ?? []);
         setIsDemo(false);
@@ -133,7 +137,6 @@ function PredictionContent() {
         });
         setXai({
           top_drivers: xaiData.top_drivers ?? [],
-          lime_rules: xaiData.lime_rules ?? [],
         });
         setIsDemo(false);
         return true;
@@ -164,7 +167,6 @@ function PredictionContent() {
         setResult(DEMO_RESULT);
         setXai({
           top_drivers: DEMO_RESULT.shap_explanation.top_drivers,
-          lime_rules: DEMO_RESULT.lime_explanation.lime_rules,
         });
         setRag(DEMO_RESULT.rag_interventions);
         setIsDemo(true);
@@ -173,7 +175,7 @@ function PredictionContent() {
       inFlight.current = false;
       setLoading(false);
     }
-  }, [predId]);
+  }, [predId, refreshLatestCombined]);
 
   useEffect(() => { load(); }, [load]);
   useLiveData(() => load(false), { intervalMs: 30000 });
@@ -194,8 +196,15 @@ function PredictionContent() {
   const badge = LEVEL_COLORS[level] ?? LEVEL_COLORS.Moderate;
 
   const shapDrivers = xai?.top_drivers ?? result?.shap_explanation?.top_drivers ?? [];
-  const limeRules = xai?.lime_rules ?? result?.lime_explanation?.lime_rules ?? [];
   const ragInterventions = rag ?? result?.rag_interventions ?? [];
+  const combinedInputs = [
+    { key: "questionnaire", label: "Questionnaire", data: latestCombined?.questionnaire_result },
+    { key: "voice", label: "Voice", data: latestCombined?.voice_result },
+    { key: "facial", label: "Face scan", data: latestCombined?.face_result },
+  ];
+  const combinedScore = typeof latestCombined?.overall_estimate === "number"
+    ? Math.round(latestCombined.overall_estimate * 100)
+    : null;
 
   return (
     <main className="flex-1 p-8 max-w-7xl mx-auto w-full space-y-8">
@@ -209,27 +218,93 @@ function PredictionContent() {
             <span className="text-xs px-3 py-1 rounded-full bg-slate-700 text-slate-400 border border-slate-600">Demo Data</span>
           )}
           <span className={`px-4 py-1.5 rounded-full text-sm font-bold border uppercase tracking-wider ${badge}`}>
-            {level} Risk
+            {latestCombined && !isDemo ? `Questionnaire model · ${level} Risk` : `${level} Risk`}
           </span>
           {!isDemo && result?.id && (
             <Link href={`/explainability?id=${result.id}`} className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-600/35 flex items-center gap-1.5 transition-all">
               <Eye className="w-4 h-4" /> Why This Score
             </Link>
           )}
-          <Link href="/assessment" className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-600/50 flex items-center gap-1.5 transition-all">
-            <ClipboardList className="w-4 h-4" /> Take Another Check
+          <Link href="/stress-check" className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-600/50 flex items-center gap-1.5 transition-all">
+            <Layers className="w-4 h-4" /> Start Stress Check
           </Link>
         </div>
       </div>
 
-      {/* Unified multimodal assessment (questionnaire + voice + face → one result) */}
-      <MultimodalPanel />
+      {latestCombined && (
+        <GlassCard gradient className="border border-cyan-500/30">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-white">Latest Combined Stress Check</h2>
+              <p className="mt-1 text-xs text-slate-400">
+                This result is calculated from the inputs listed below. Missing inputs are excluded.
+              </p>
+            </div>
+            <span className={`rounded-full border px-3 py-1 text-xs font-bold ${LEVEL_COLORS[latestCombined.overall_category] ?? 'text-slate-300 border-slate-600 bg-slate-800'}`}>
+              {latestCombined.overall_category ?? 'Uncertain'}
+            </span>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="rounded-xl border border-cyan-500/20 bg-slate-950/50 p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Combined estimate</p>
+              <p className="mt-1 text-2xl font-extrabold text-white">
+                {combinedScore === null ? '—' : `${combinedScore}/100`}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-400">
+                {latestCombined.available_modalities?.length
+                  ? latestCombined.available_modalities.join(' + ')
+                  : 'No available inputs'}
+              </p>
+            </div>
+
+            {combinedInputs.map((input) => (
+              <div key={input.key} className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{input.label}</p>
+                {input.data ? (
+                  <>
+                    <p className="mt-1 text-xl font-extrabold text-white">
+                      {typeof input.data.score === 'number'
+                        ? `${Math.round(input.data.score * 100)}/100`
+                        : '—'}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      {input.data.level ?? 'Included'} · confidence {Math.round((input.data.confidence ?? 0) * 100)}%
+                    </p>
+                  </>
+                ) : (
+                  <p className="mt-2 text-xs text-slate-500">Not included in this check</p>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-700/60 pt-3">
+            <p className="text-xs text-slate-400">
+              {latestCombined.overall_note || 'Experimental combined estimate; not a diagnosis.'}
+              {latestCombined.assessment_timestamp
+                ? ` · ${new Date(latestCombined.assessment_timestamp).toLocaleString()}`
+                : ''}
+            </p>
+            <Link href="/stress-check" className="shrink-0 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/20">
+              Run another Stress Check
+            </Link>
+          </div>
+        </GlassCard>
+      )}
+
+      <div>
+        <h2 className="text-lg font-bold text-white">Questionnaire-Based Model Prediction</h2>
+        <p className="mt-1 text-xs text-slate-400">
+          This prediction uses questionnaire data. The combined result above shows voice and face inputs when they were included.
+        </p>
+      </div>
 
       {/* Confidence + Class Probabilities */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <GlassCard gradient>
           <h3 className="font-bold text-white mb-4 text-base flex items-center gap-2">
-            <TrendingUp className="w-5 h-5 text-indigo-400" /> Your Stress Level
+            <TrendingUp className="w-5 h-5 text-indigo-400" /> Questionnaire Stress Estimate
           </h3>
           <StressGauge level={level} score={STRESS_GAUGE_MAP[level] ?? 50} />
           <div className="mt-4 pt-4 border-t border-slate-700/50 grid grid-cols-2 gap-3">
@@ -273,7 +348,7 @@ function PredictionContent() {
       </div>
 
       {/* What affects the score */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 gap-6">
         <GlassCard gradient>
           <h3 className="font-bold text-white mb-2 text-base flex items-center gap-2">
             <Eye className="w-5 h-5 text-cyan-400" /> What Raises Your Stress
@@ -281,18 +356,6 @@ function PredictionContent() {
           <p className="text-xs text-slate-400 mb-4">Red bars increase stress · Green bars reduce stress</p>
           {shapDrivers.length > 0 ? (
             <ShapBarChart drivers={shapDrivers} />
-          ) : (
-            <p className="text-slate-500 text-sm text-center py-8">No data available yet.</p>
-          )}
-        </GlassCard>
-
-        <GlassCard gradient>
-          <h3 className="font-bold text-white mb-2 text-base flex items-center gap-2">
-            <AlertCircle className="w-5 h-5 text-pink-400" /> Simple Reasons for This Result
-          </h3>
-          <p className="text-xs text-slate-400 mb-4">Which parts of your answers mattered most</p>
-          {limeRules.length > 0 ? (
-            <LimeImpactList rules={limeRules} />
           ) : (
             <p className="text-slate-500 text-sm text-center py-8">No data available yet.</p>
           )}

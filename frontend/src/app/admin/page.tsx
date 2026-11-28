@@ -1,18 +1,34 @@
 "use client";
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Navbar } from '@/components/Navbar';
 import { Sidebar } from '@/components/Sidebar';
 import { GlassCard } from '@/components/GlassCard';
 import { StatCard } from '@/components/StatCard';
-import { ShieldCheck, Users, Activity, BarChart2, CheckCircle2, RefreshCw } from 'lucide-react';
-import { api } from '@/lib/api';
+import {
+  ShieldCheck, Users, Activity, BarChart2, CheckCircle2, RefreshCw,
+  UserCog, ScrollText, AlertCircle, Loader2, Power,
+} from 'lucide-react';
+import { api, AuditLogEntry } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 
 const ROLE_BADGE: Record<string, string> = {
   admin: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
   clinician: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
   user: 'bg-slate-700 text-slate-300 border-slate-600',
+};
+
+const ACTION_BADGE = (action: string) => {
+  if (action.includes('FAILED') || action.includes('DEACTIVATED')) {
+    return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+  }
+  if (action.startsWith('ADMIN_')) {
+    return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+  }
+  if (action.startsWith('LOGIN') || action.startsWith('TOKEN')) {
+    return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30';
+  }
+  return 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30';
 };
 
 interface AdminAnalytics {
@@ -28,17 +44,23 @@ export default function AdminPage() {
   const { user } = useAuth();
   const [adminData, setAdminData] = useState<AdminAnalytics | null>(null);
   const [users, setUsers] = useState<any[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditFilter, setAuditFilter] = useState('');
   const [loading, setLoading] = useState(true);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [analyticsRes, usersRes] = await Promise.allSettled([
+      const [analyticsRes, usersRes, auditRes] = await Promise.allSettled([
         api.getAdminAnalytics(),
-        api.adminListUsers(0, 50),
+        api.adminListUsers(0, 100),
+        api.adminAuditLogs({ limit: 100 }),
       ]);
       if (analyticsRes.status === 'fulfilled') setAdminData(analyticsRes.value);
       if (usersRes.status === 'fulfilled') setUsers(usersRes.value);
+      if (auditRes.status === 'fulfilled') setAuditLogs(auditRes.value);
     } catch {
       // non-admin users will get 403 — silently degrade
     } finally {
@@ -48,7 +70,35 @@ export default function AdminPage() {
 
   useEffect(() => { loadData(); }, []);
 
+  const updateUser = async (
+    userId: string,
+    updates: { role?: string; is_active?: boolean; is_verified?: boolean }
+  ) => {
+    setSavingId(userId);
+    setActionError('');
+    try {
+      const updated = await api.adminUpdateUser(userId, updates);
+      setUsers(prev => prev.map(u => (u.id === userId ? { ...u, ...updated } : u)));
+      const logs = await api.adminAuditLogs({ limit: 100 });
+      setAuditLogs(logs);
+    } catch (e: any) {
+      setActionError(e.response?.data?.detail || 'Could not update this user.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const perf = adminData?.model_performance_summary ?? {};
+
+  const filteredLogs = useMemo(() => {
+    const term = auditFilter.trim().toLowerCase();
+    if (!term) return auditLogs;
+    return auditLogs.filter(log =>
+      [log.action, log.user_email, log.user_id, log.ip_address, JSON.stringify(log.details ?? {})]
+        .filter(Boolean)
+        .some(value => String(value).toLowerCase().includes(term))
+    );
+  }, [auditLogs, auditFilter]);
 
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col">
@@ -75,6 +125,13 @@ export default function AdminPage() {
               Refresh
             </button>
           </div>
+
+          {actionError && (
+            <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm">
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+              {actionError}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">
             <StatCard
@@ -159,7 +216,7 @@ export default function AdminPage() {
           <GlassCard gradient>
             <div className="flex items-center justify-between mb-5">
               <h3 className="font-bold text-white text-base flex items-center gap-2">
-                <Users className="w-5 h-5 text-indigo-400" />
+                <UserCog className="w-5 h-5 text-indigo-400" />
                 User Management
               </h3>
               <span className="text-xs text-slate-400">{users.length} registered users</span>
@@ -178,23 +235,124 @@ export default function AdminPage() {
                       <th className="text-left pb-3 font-semibold">Email</th>
                       <th className="text-left pb-3 font-semibold">Role</th>
                       <th className="text-left pb-3 font-semibold">Status</th>
+                      <th className="text-right pb-3 font-semibold">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {users.map((u: any) => (
-                      <tr key={u.id} className="hover:bg-slate-800/30 transition-colors">
-                        <td className="py-3.5 font-semibold text-white">{u.full_name}</td>
-                        <td className="py-3.5 text-slate-400">{u.email}</td>
-                        <td className="py-3.5">
-                          <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border capitalize ${ROLE_BADGE[u.role] ?? ROLE_BADGE.user}`}>
-                            {u.role}
+                    {users.map((u: any) => {
+                      const isSelf = u.id === user?.id;
+                      const busy = savingId === u.id;
+                      return (
+                        <tr key={u.id} className="hover:bg-slate-800/30 transition-colors">
+                          <td className="py-3.5 font-semibold text-white">
+                            {u.full_name}
+                            {isSelf && <span className="ml-2 text-[10px] uppercase tracking-wider text-indigo-400">you</span>}
+                          </td>
+                          <td className="py-3.5 text-slate-400">{u.email}</td>
+                          <td className="py-3.5">
+                            {isSelf ? (
+                              <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border capitalize ${ROLE_BADGE[u.role] ?? ROLE_BADGE.user}`}>
+                                {u.role}
+                              </span>
+                            ) : (
+                              <select
+                                value={u.role}
+                                disabled={busy}
+                                onChange={e => updateUser(u.id, { role: e.target.value })}
+                                className="bg-slate-900 border border-slate-600 rounded-lg px-2 py-1 text-xs font-semibold text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
+                              >
+                                <option value="user">user</option>
+                                <option value="clinician">clinician</option>
+                                <option value="admin">admin</option>
+                              </select>
+                            )}
+                          </td>
+                          <td className="py-3.5">
+                            <span className={`flex items-center gap-1.5 text-xs font-semibold ${u.is_active ? 'text-emerald-400' : 'text-slate-500'}`}>
+                              <CheckCircle2 className="w-4 h-4" />
+                              {u.is_active ? 'Active' : 'Inactive'}
+                            </span>
+                          </td>
+                          <td className="py-3.5 text-right">
+                            <button
+                              onClick={() => updateUser(u.id, { is_active: !u.is_active })}
+                              disabled={isSelf || busy}
+                              title={isSelf ? 'You cannot deactivate your own account.' : undefined}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+                                u.is_active
+                                  ? 'border-rose-500/40 text-rose-300 hover:bg-rose-500/10'
+                                  : 'border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10'
+                              }`}
+                            >
+                              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Power className="w-3.5 h-3.5" />}
+                              {u.is_active ? 'Deactivate' : 'Reactivate'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="text-[11px] text-slate-500 mt-3">
+              Role changes and deactivations are written to the audit log. At least one active administrator must remain.
+            </p>
+          </GlassCard>
+
+          {/* Audit Log */}
+          <GlassCard gradient>
+            <div className="flex items-center justify-between flex-wrap gap-3 mb-5">
+              <h3 className="font-bold text-white text-base flex items-center gap-2">
+                <ScrollText className="w-5 h-5 text-amber-400" />
+                Audit Log
+              </h3>
+              <div className="flex items-center gap-2">
+                <input
+                  value={auditFilter}
+                  onChange={e => setAuditFilter(e.target.value)}
+                  placeholder="Filter by action, user, IP…"
+                  className="glass-input rounded-lg px-3 py-1.5 text-xs w-56"
+                />
+                <span className="text-xs text-slate-400">{filteredLogs.length} entries</span>
+              </div>
+            </div>
+
+            {filteredLogs.length === 0 ? (
+              <p className="text-slate-500 text-sm text-center py-8">
+                {loading ? 'Loading audit events…' : 'No audit events match this filter.'}
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-700 text-xs text-slate-400 uppercase tracking-wider">
+                      <th className="text-left pb-3 font-semibold">Time</th>
+                      <th className="text-left pb-3 font-semibold">Action</th>
+                      <th className="text-left pb-3 font-semibold">User</th>
+                      <th className="text-left pb-3 font-semibold">IP</th>
+                      <th className="text-left pb-3 font-semibold">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800">
+                    {filteredLogs.map(log => (
+                      <tr key={log.id} className="hover:bg-slate-800/30 transition-colors align-top">
+                        <td className="py-3 text-xs text-slate-400 whitespace-nowrap">
+                          {new Date(log.created_at).toLocaleString()}
+                        </td>
+                        <td className="py-3">
+                          <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${ACTION_BADGE(log.action)}`}>
+                            {log.action}
                           </span>
                         </td>
-                        <td className="py-3.5">
-                          <span className={`flex items-center gap-1.5 text-xs font-semibold ${u.is_active ? 'text-emerald-400' : 'text-slate-500'}`}>
-                            <CheckCircle2 className="w-4 h-4" />
-                            {u.is_active ? 'Active' : 'Inactive'}
-                          </span>
+                        <td className="py-3 text-xs text-slate-300">
+                          {log.user_email || log.user_id || '—'}
+                        </td>
+                        <td className="py-3 text-xs text-slate-500 font-mono">{log.ip_address || '—'}</td>
+                        <td className="py-3 text-xs text-slate-400 max-w-md break-words">
+                          {log.details && Object.keys(log.details).length > 0
+                            ? JSON.stringify(log.details)
+                            : '—'}
                         </td>
                       </tr>
                     ))}

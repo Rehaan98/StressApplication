@@ -5,14 +5,14 @@ Pipeline:
 1. Decode incoming image frame (JPEG/PNG bytes or numpy BGR array).
 2. Detect frontal faces using OpenCV Haar cascades (bundled, zero-download).
 3. Crop the largest face, grayscale, resize to 64x64.
-4. Classify expression with a CNN trained on the **FER2013 dataset**
-   (emotion-ferplus-8, ONNX runtime) → 8 emotion probabilities.
-5. Map emotion probabilities to a continuous stress score via a
-   valence/arousal-weighted table and discretize into stress levels.
+4. Classify expression with an AffectNet-trained HSEmotion ONNX model
+   (with the bundled FER+ model as an offline fallback) → 8 emotion probabilities.
+5. Map emotion probabilities to an experimental expression index. This is not
+   a validated measure or diagnosis of psychological stress.
 
-The FER2013 dataset (48x48 grayscale facial expressions, 7 classes) is the
-de-facto standard benchmark for facial expression recognition; the bundled
-ONNX model was trained on its extended FER+ annotation set.
+The primary HSEmotion model uses AffectNet-derived weights for in-the-wild
+facial expressions. The bundled FER+ ONNX model remains an offline fallback.
+Neither model is trained to measure psychological stress.
 
 Designed for real-time, large-scale serving:
 - Model & cascade loaded once as a singleton (thread-safe ONNX session).
@@ -41,13 +41,16 @@ except ImportError:  # pragma: no cover
     ort = None
     ONNX_AVAILABLE = False
 
-# FER+ (FER2013 extended) label order used by emotion-ferplus-8
+# FER+ (FER2013 extended) label order used by the fallback model.
 EMOTION_LABELS: List[str] = [
     "neutral", "happiness", "surprise", "sadness", "anger", "disgust", "fear", "contempt"
 ]
+HSEMOTION_LABELS: List[str] = [
+    "anger", "contempt", "disgust", "fear", "happiness", "neutral", "sadness", "surprise"
+]
 
-# Valence/arousal-weighted stress priors per emotion (0–100 scale)
-# Established from affect science: anger/fear/disgust → high arousal-negative valence
+# Illustrative emotion-to-expression-index weights (0–100 scale). These values
+# are not trained or validated against a stress ground-truth dataset.
 EMOTION_STRESS_MAP: Dict[str, float] = {
     "happiness": 8.0,
     "neutral": 30.0,
@@ -73,6 +76,12 @@ _MODEL_URL = (
 
 _MODELS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
 _MODEL_PATH = os.path.join(_MODELS_DIR, "emotion_ferplus.onnx")
+_HSEMOTION_CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "stressai", "facial")
+_HSEMOTION_MODEL_PATH = os.path.join(_HSEMOTION_CACHE_DIR, "enet_b0_8_best_afew.onnx")
+_HSEMOTION_MODEL_URL = (
+    "https://github.com/HSE-asavchenko/face-emotion-recognition/blob/main/"
+    "models/affectnet_emotions/onnx/enet_b0_8_best_afew.onnx?raw=true"
+)
 
 
 def stress_level_for_score(score: float) -> str:
@@ -105,8 +114,10 @@ class FacialStressAnalyzer:
         self._initialized = True
         self.model_path = model_path
         self.session: Optional[Any] = None
+        self.hsemotion_session: Optional[Any] = None
+        self.hsemotion_input_name = "input"
+        self.model_name = "unavailable"
         self.face_cascade: Optional[Any] = None
-        self.smile_cascade: Optional[Any] = None
         self.is_loaded = False
         self.is_cnn = False
         self._load(download_if_missing)
@@ -125,27 +136,70 @@ class FacialStressAnalyzer:
         if os.path.exists(cascade_path):
             self.face_cascade = cv2.CascadeClassifier(cascade_path)
 
-        smile_bundled = os.path.join(_MODELS_DIR, "haarcascade_smile.xml")
-        smile_cv = os.path.join(
-            os.path.dirname(cv2.__file__), "data", "haarcascade_smile.xml"
-        )
-        smile_path = smile_bundled if os.path.exists(smile_bundled) else smile_cv
-        if os.path.exists(smile_path):
-            self.smile_cascade = cv2.CascadeClassifier(smile_path)
+        if ONNX_AVAILABLE:
+            hsemotion_path = _HSEMOTION_MODEL_PATH
+            if not os.path.exists(hsemotion_path) and download_if_missing:
+                hsemotion_path = self.download_hsemotion_model() or ""
+            if hsemotion_path and os.path.exists(hsemotion_path):
+                try:
+                    self.hsemotion_session = ort.InferenceSession(
+                        hsemotion_path, providers=["CPUExecutionProvider"]
+                    )
+                    self.hsemotion_input_name = self.hsemotion_session.get_inputs()[0].name
+                    self.model_name = "hsemotion-enet-b0-affectnet"
+                    self.is_cnn = True
+                except Exception as exc:  # pragma: no cover
+                    print(f"[FacialStressAnalyzer] HSEmotion ONNX load failed ({exc}); trying FER+ fallback.")
+                    self.hsemotion_session = None
 
-        if ONNX_AVAILABLE and os.path.exists(self.model_path):
-            try:
-                self.session = ort.InferenceSession(
-                    self.model_path, providers=["CPUExecutionProvider"]
-                )
-                self.is_cnn = True
-            except Exception as exc:  # pragma: no cover
-                print(f"[FacialStressAnalyzer] ONNX load failed ({exc}); using heuristic mode.")
-                self.session = None
-        elif download_if_missing and ONNX_AVAILABLE:
-            self._download_model()
+            # Keep the bundled FER+ model as a reliable offline fallback.
+            if self.hsemotion_session is None:
+                if not os.path.exists(self.model_path) and download_if_missing:
+                    self._download_model()
+                if os.path.exists(self.model_path):
+                    try:
+                        self.session = ort.InferenceSession(
+                            self.model_path, providers=["CPUExecutionProvider"]
+                        )
+                        self.model_name = "ferplus-fer2013"
+                        self.is_cnn = True
+                    except Exception as exc:  # pragma: no cover
+                        print(f"[FacialStressAnalyzer] FER+ ONNX load failed ({exc}).")
+                        self.session = None
 
         self.is_loaded = True
+
+    @staticmethod
+    def download_hsemotion_model() -> Optional[str]:
+        """Download the AffectNet-trained HSEmotion ONNX model into the user cache."""
+        import urllib.request
+
+        os.makedirs(_HSEMOTION_CACHE_DIR, exist_ok=True)
+        if os.path.exists(_HSEMOTION_MODEL_PATH) and os.path.getsize(_HSEMOTION_MODEL_PATH) > 1_000_000:
+            return _HSEMOTION_MODEL_PATH
+
+        partial_path = _HSEMOTION_MODEL_PATH + ".download"
+        try:
+            print("[FacialStressAnalyzer] Downloading AffectNet HSEmotion model...")
+            with urllib.request.urlopen(_HSEMOTION_MODEL_URL, timeout=20) as response:
+                with open(partial_path, "wb") as output:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        output.write(chunk)
+            if os.path.getsize(partial_path) <= 1_000_000:
+                raise ValueError("Downloaded HSEmotion model is unexpectedly small.")
+            os.replace(partial_path, _HSEMOTION_MODEL_PATH)
+            return _HSEMOTION_MODEL_PATH
+        except Exception as exc:  # pragma: no cover - offline startup uses FER+ fallback
+            print(f"[FacialStressAnalyzer] HSEmotion download failed ({exc}); using FER+ fallback.")
+            try:
+                if os.path.exists(partial_path):
+                    os.remove(partial_path)
+            except OSError:
+                pass
+            return None
 
     @staticmethod
     def download_model() -> Optional[str]:
@@ -201,7 +255,7 @@ class FacialStressAnalyzer:
             "stress_score": 50.0,
             "stress_level": "Moderate",
             "face_box": None,
-            "model": "heuristic" if not self.is_cnn else "ferplus-fer2013",
+            "model": self.model_name,
             "processing_ms": 0.0,
         }
         if not CV2_AVAILABLE:
@@ -210,14 +264,14 @@ class FacialStressAnalyzer:
 
         frame = self._downscale(frame_bgr, max_size)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        gray = cv2.equalizeHist(gray)
+        gray_for_detection = cv2.equalizeHist(gray)
 
         if self.face_cascade is None:
             base["error"] = "face cascade unavailable"
             return base
 
         faces = self.face_cascade.detectMultiScale(
-            gray, scaleFactor=1.1, minNeighbors=5, minSize=(48, 48)
+            gray_for_detection, scaleFactor=1.1, minNeighbors=5, minSize=(48, 48)
         )
         if len(faces) == 0:
             base["processing_ms"] = round((time.perf_counter() - started) * 1000, 1)
@@ -229,35 +283,30 @@ class FacialStressAnalyzer:
         x, y, w, h = faces[0]
         base["face_box"] = [int(x), int(y), int(w), int(h)]
 
-        if self.is_cnn and self.session is not None:
+        labels = EMOTION_LABELS
+        if self.hsemotion_session is not None:
+            labels = HSEMOTION_LABELS
+            probs = self._hsemotion_emotions(frame, x, y, w, h)
+        elif self.session is not None:
+            # Preserve original grayscale pixels for FER+; histogram equalizing
+            # the classifier input can shift its output distribution.
             probs = self._cnn_emotions(gray, x, y, w, h)
-            if probs is not None:
-                probs = self._calibrate_emotions(probs, gray, x, y, w, h)
-                base["model"] = "ferplus-fer2013"
-                base["emotion_probabilities"] = {
-                    k: round(float(v), 4) for k, v in zip(EMOTION_LABELS, probs)
-                }
-                idx = int(np.argmax(probs))
-                base["dominant_emotion"] = EMOTION_LABELS[idx]
-                base["stress_score"] = round(
-                    float(np.sum(np.array(probs) * np.array([EMOTION_STRESS_MAP[l] for l in EMOTION_LABELS]))),
-                    1,
-                )
-                base["stress_level"] = stress_level_for_score(base["stress_score"])
-                base["processing_ms"] = round((time.perf_counter() - started) * 1000, 1)
-                return base
+        else:
+            probs = None
 
-        # Heuristic fallback: face size/position + smile detection proxy
-        base["model"] = "heuristic"
-        base["emotion_probabilities"] = {l: 0.0 for l in EMOTION_LABELS}
-        base["dominant_emotion"] = self._heuristic_emotion(gray, x, y, w, h)
-        base["emotion_probabilities"][base["dominant_emotion"]] = 0.5
-        base["emotion_probabilities"]["neutral"] = 0.3
+        if probs is None or len(probs) != len(labels):
+            base["error"] = "The facial-expression model could not analyze this frame."
+            base["processing_ms"] = round((time.perf_counter() - started) * 1000, 1)
+            return base
+
+        base["emotion_probabilities"] = {
+            k: round(float(v), 4) for k, v in zip(labels, probs)
+        }
+        idx = int(np.argmax(probs))
+        base["dominant_emotion"] = labels[idx]
         base["stress_score"] = round(
-            np.mean([EMOTION_STRESS_MAP[e] for e in base["emotion_probabilities"]
-                     if base["emotion_probabilities"][e] > 0]) if any(
-                base["emotion_probabilities"][e] > 0 for e in base["emotion_probabilities"])
-            else 50.0, 1
+            float(np.sum(np.array(probs) * np.array([EMOTION_STRESS_MAP[label] for label in labels]))),
+            1,
         )
         base["stress_level"] = stress_level_for_score(base["stress_score"])
         base["processing_ms"] = round((time.perf_counter() - started) * 1000, 1)
@@ -266,6 +315,30 @@ class FacialStressAnalyzer:
     # ------------------------------------------------------------------ #
     # Internals
     # ------------------------------------------------------------------ #
+    def _hsemotion_emotions(
+        self, frame_bgr: np.ndarray, x: int, y: int, w: int, h: int, margin: float = 0.15
+    ) -> Optional[np.ndarray]:
+        """Run the AffectNet-trained HSEmotion classifier on a color face crop."""
+        try:
+            pad_x, pad_y = int(w * margin), int(h * margin)
+            x0, y0 = max(x - pad_x, 0), max(y - pad_y, 0)
+            x1 = min(x + w + pad_x, frame_bgr.shape[1])
+            y1 = min(y + h + pad_y, frame_bgr.shape[0])
+            face = frame_bgr[y0:y1, x0:x1]
+            face = cv2.resize(face, (224, 224), interpolation=cv2.INTER_LINEAR)
+            face = face.astype(np.float32) / 255.0
+            mean = np.asarray([0.485, 0.456, 0.406], dtype=np.float32)
+            std = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
+            face = (face - mean) / std
+            tensor = face.transpose(2, 0, 1)[np.newaxis, ...].astype(np.float32)
+            output = self.hsemotion_session.run(
+                None, {self.hsemotion_input_name: tensor}
+            )[0][0]
+            return self._softmax(np.asarray(output, dtype=np.float32)[:len(HSEMOTION_LABELS)])
+        except Exception as exc:  # pragma: no cover - model/runtime dependent
+            print(f"[FacialStressAnalyzer] HSEmotion inference failed: {exc}")
+            return None
+
     @staticmethod
     def _downscale(frame: np.ndarray, max_size: int) -> np.ndarray:
         h, w = frame.shape[:2]
@@ -296,67 +369,11 @@ class FacialStressAnalyzer:
             print(f"[FacialStressAnalyzer] CNN inference failed: {exc}")
             return None
 
-    def _calibrate_emotions(
-        self, probs: np.ndarray, gray: np.ndarray, x: int, y: int, w: int, h: int
-    ) -> np.ndarray:
-        """
-        Correct known biases so the scanner visibly responds to expression
-        changes instead of reporting the same neutral result every scan:
-
-        1. FER2013-class CNNs over-report "neutral" on live webcam faces —
-           temper it so secondary expressions get a voice.
-        2. The Haar smile cascade is a highly reliable smile cue that the CNN
-           routinely misses; when a smile is detected, elevate happiness.
-        """
-        probs = probs.copy()
-        neutral_i = EMOTION_LABELS.index("neutral")
-        happy_i = EMOTION_LABELS.index("happiness")
-
-        smile = False
-        if self.smile_cascade is not None:
-            try:
-                roi = gray[y : y + h, x : x + w]
-                smiles = self.smile_cascade.detectMultiScale(
-                    roi, scaleFactor=1.4, minNeighbors=15, minSize=(20, 20)
-                )
-                smile = len(smiles) > 0
-            except Exception:  # pragma: no cover
-                pass
-
-        if smile:
-            probs[happy_i] = max(probs[happy_i], 0.5)
-            probs[neutral_i] *= 0.3
-        else:
-            probs[neutral_i] *= 0.85
-
-        total = float(probs.sum())
-        if total > 0:
-            probs = probs / total
-        return probs
-
     @staticmethod
     def _softmax(logits: np.ndarray) -> np.ndarray:
         logits = logits - np.max(logits)
         exp = np.exp(logits)
         return exp / exp.sum()
-
-    def _heuristic_emotion(self, gray: np.ndarray, x: int, y: int, w: int, h: int) -> str:
-        # Smile cascade as a lightweight happy/neutral proxy when CNN is absent
-        bundled = os.path.join(_MODELS_DIR, "haarcascade_smile.xml")
-        cv_data = os.path.join(os.path.dirname(cv2.__file__), "data", "haarcascade_smile.xml")
-        smile_path = bundled if os.path.exists(bundled) else cv_data
-        try:
-            if os.path.exists(smile_path):
-                smile_cascade = cv2.CascadeClassifier(smile_path)
-                roi = gray[y : y + h, x : x + w]
-                smiles = smile_cascade.detectMultiScale(
-                    roi, scaleFactor=1.5, minNeighbors=18, minSize=(20, 20)
-                )
-                if len(smiles) > 0:
-                    return "happiness"
-        except Exception:
-            pass
-        return "neutral"
 
     @staticmethod
     def _unavailable(reason: str) -> Dict[str, Any]:

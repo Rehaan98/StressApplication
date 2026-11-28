@@ -8,9 +8,9 @@ import { GlassCard } from '@/components/GlassCard';
 import { ShapBarChart } from '@/components/ShapBarChart';
 import { LimeImpactList } from '@/components/LimeImpactList';
 import { friendlyFeature } from '@/lib/labels';
-import { Eye, GitBranch, Info, AlertCircle, TrendingUp, TrendingDown, Minus, RefreshCw, Layers } from 'lucide-react';
+import { Eye, GitBranch, Info, AlertCircle, TrendingUp, TrendingDown, Minus, RefreshCw, Layers, Mic, ScanFace } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { api } from '@/lib/api';
+import { api, session } from '@/lib/api';
 import { useLiveData } from '@/lib/liveData';
 import Link from 'next/link';
 
@@ -33,14 +33,27 @@ const DEMO_LIME = [
 ];
 
 const DEMO_GLOBAL_IMPORTANCE = [
-  { feature: 'total_pss', importance: 0.28 },
-  { feature: 'composite_strain_index', importance: 0.22 },
-  { feature: 'hrv_sdnn', importance: 0.18 },
-  { feature: 'anxiety_score', importance: 0.14 },
-  { feature: 'sleep_deficiency_index', importance: 0.09 },
-  { feature: 'work_stress_factor', importance: 0.05 },
-  { feature: 'sentiment_score', importance: 0.04 },
+  { feature: 'total_pss', importance: 0.28, importance_pct: 28 },
+  { feature: 'composite_strain_index', importance: 0.22, importance_pct: 22 },
+  { feature: 'hrv_sdnn', importance: 0.18, importance_pct: 18 },
+  { feature: 'anxiety_score', importance: 0.14, importance_pct: 14 },
+  { feature: 'sleep_deficiency_index', importance: 0.09, importance_pct: 9 },
+  { feature: 'work_stress_factor', importance: 0.05, importance_pct: 5 },
+  { feature: 'sentiment_score', importance: 0.04, importance_pct: 4 },
 ];
+
+interface GlobalImportanceItem {
+  feature: string;
+  importance: number;
+  importance_pct: number;
+}
+
+interface GlobalImportanceMeta {
+  method: string;
+  model_name: string;
+  sample_size: number;
+  generated_at?: string | null;
+}
 
 interface TrendPoint {
   date: string;
@@ -55,6 +68,19 @@ interface UserAnalytics {
   total_assessments: number;
   latest_stress_level: string;
   timeline_trends: TrendPoint[];
+  multimodal_trends?: Array<{
+    date: string;
+    timestamp?: string | null;
+    category: string;
+    score: number;
+    modalities: string[];
+    voice_score?: number | null;
+    voice_level?: string | null;
+    voice_confidence?: number | null;
+    facial_score?: number | null;
+    facial_level?: string | null;
+    facial_confidence?: number | null;
+  }>;
   total_multimodal_assessments?: number;
   latest_multimodal_id?: string | null;
   latest_multimodal_modalities?: string[] | null;
@@ -71,6 +97,22 @@ interface Explanation {
   confidence?: number | null;
 }
 
+interface FacialDailyTrend {
+  date: string;
+  average_score: number;
+  average_confidence: number;
+  reading_count: number;
+}
+
+interface LocalVoiceTrendPoint {
+  timestamp: number;
+  date: string;
+  when: string;
+  score: number;
+  level: string;
+  confidence: number;
+}
+
 const average = (values: number[]) =>
   values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
 
@@ -79,6 +121,32 @@ const parseServerDate = (value?: string | null): Date | null => {
   const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value);
   return new Date(hasZone ? value : `${value}Z`);
 };
+
+function readLocalVoiceTrend(): LocalVoiceTrendPoint[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const userId = session.getUser()?.id ?? "guest";
+    const raw = sessionStorage.getItem(`stressai:voice-history:${userId}`);
+    const items = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(items)) return [];
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    return items
+      .filter((item) =>
+        item && Number.isFinite(item.ts) && item.ts >= cutoff &&
+        Number.isFinite(item.score) && typeof item.level === "string"
+      )
+      .map((item) => ({
+        timestamp: Number(item.ts),
+        date: new Date(Number(item.ts)).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
+        when: new Date(Number(item.ts)).toLocaleString(),
+        score: Number(item.score),
+        level: item.level,
+        confidence: Number(item.confidence ?? 0),
+      }));
+  } catch {
+    return [];
+  }
+}
 
 async function fetchExplanation(predictionId: string): Promise<Explanation> {
   const [xaiRes, detailRes] = await Promise.allSettled([
@@ -106,6 +174,10 @@ function ExplainabilityContent() {
   const [predictedClass, setPredictedClass] = useState<string>('');
   const [explainedAt, setExplainedAt] = useState<string | null>(null);
   const [analytics, setAnalytics] = useState<UserAnalytics | null>(null);
+  const [facialDailyTrend, setFacialDailyTrend] = useState<FacialDailyTrend[]>([]);
+  const [localVoiceTrend, setLocalVoiceTrend] = useState<LocalVoiceTrendPoint[]>([]);
+  const [globalImportance, setGlobalImportance] = useState<GlobalImportanceItem[]>([]);
+  const [globalMeta, setGlobalMeta] = useState<GlobalImportanceMeta | null>(null);
   const [combinedDetail, setCombinedDetail] = useState<any>(null);
   const [isDemo, setIsDemo] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -119,14 +191,32 @@ function ExplainabilityContent() {
     if (showSpinner) setLoading(true);
 
     try {
-      const [predsRes, analyticsRes] = await Promise.allSettled([
+      const [predsRes, analyticsRes, globalRes, facialRes] = await Promise.allSettled([
         api.listPredictions(10),
         api.getUserAnalytics(),
+        api.getGlobalExplainability(),
+        api.getFacialHistory(200),
       ]);
+      setLocalVoiceTrend(readLocalVoiceTrend());
 
       if (analyticsRes.status === 'fulfilled') {
         analyticsRef.current = analyticsRes.value;
         setAnalytics(analyticsRes.value);
+      }
+      if (facialRes.status === 'fulfilled') {
+        setFacialDailyTrend(facialRes.value.daily_trends ?? []);
+      }
+
+      if (globalRes.status === 'fulfilled' && globalRes.value?.features?.length) {
+        setGlobalImportance(globalRes.value.features);
+        setGlobalMeta({
+          method: globalRes.value.method,
+          model_name: globalRes.value.model_name,
+          sample_size: globalRes.value.sample_size,
+          generated_at: globalRes.value.generated_at,
+        });
+      } else {
+        setGlobalImportance(prev => (prev.length ? prev : DEMO_GLOBAL_IMPORTANCE));
       }
 
       const predictions: any[] = predsRes.status === 'fulfilled' && Array.isArray(predsRes.value)
@@ -191,6 +281,12 @@ function ExplainabilityContent() {
   useLiveData(() => load(false), { intervalMs: 30000 });
 
   useEffect(() => {
+    const refreshLocalVoiceTrend = () => setLocalVoiceTrend(readLocalVoiceTrend());
+    window.addEventListener("stressai:data-updated", refreshLocalVoiceTrend);
+    return () => window.removeEventListener("stressai:data-updated", refreshLocalVoiceTrend);
+  }, []);
+
+  useEffect(() => {
     const id = analytics?.latest_multimodal_id;
     if (!id) {
       setCombinedDetail(null);
@@ -203,14 +299,6 @@ function ExplainabilityContent() {
     return () => { cancelled = true; };
   }, [analytics?.latest_multimodal_id]);
 
-  const maxAbs = Math.max(...shapDrivers.map(d => Math.abs(d.shap_value ?? 0)), 0.001);
-  const globalImportance = shapDrivers.length > 0
-    ? [...shapDrivers]
-        .map(d => ({ feature: d.feature, importance: Math.abs(d.shap_value ?? 0) / maxAbs }))
-        .sort((a, b) => b.importance - a.importance)
-        .slice(0, 7)
-    : DEMO_GLOBAL_IMPORTANCE;
-
   const topAmplifier = shapDrivers.find(d => (d.shap_value ?? 0) > 0);
   const topProtector = shapDrivers.find(d => (d.shap_value ?? 0) < 0);
   const latestCheckDate = parseServerDate(analytics?.latest_multimodal_at);
@@ -221,6 +309,43 @@ function ExplainabilityContent() {
   const latestCheckModalities: string[] = combinedDetail?.available_modalities?.length
     ? combinedDetail.available_modalities
     : analytics?.latest_multimodal_modalities ?? [];
+  const multimodalSignalTrend = analytics?.multimodal_trends ?? [];
+  const formatSignalTime = (timestamp?: string | null, fallback = "") => {
+    const parsed = parseServerDate(timestamp);
+    return parsed
+      ? parsed.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+      : fallback;
+  };
+  const savedCombinedVoiceTrend = multimodalSignalTrend
+    .filter((point) => typeof point.voice_score === "number")
+    .map((point) => ({
+      timestamp: parseServerDate(point.timestamp)?.getTime() ?? 0,
+      date: formatSignalTime(point.timestamp, point.date),
+      when: formatSignalTime(point.timestamp, point.date),
+      score: Math.round((point.voice_score ?? 0) * 100),
+      level: point.voice_level ?? "",
+      confidence: point.voice_confidence,
+    }));
+  const voiceTrendPoints = [...savedCombinedVoiceTrend, ...localVoiceTrend]
+    .sort((a, b) => a.timestamp - b.timestamp)
+    .slice(-15);
+  const facialTrendPoints = facialDailyTrend.length > 0
+    ? facialDailyTrend.map((point) => ({
+        date: point.date,
+        when: point.date,
+        score: point.average_score,
+        count: point.reading_count,
+        level: "",
+      }))
+    : multimodalSignalTrend
+        .filter((point) => typeof point.facial_score === "number")
+        .map((point) => ({
+          date: formatSignalTime(point.timestamp, point.date),
+          when: formatSignalTime(point.timestamp, point.date),
+          score: Math.round((point.facial_score ?? 0) * 100),
+          count: 1,
+          level: point.facial_level ?? "",
+        }));
 
   // Recent trend: the page follows the newest AI result and shows how it fits
   // the last checks, so "why this score" is always backed by recent results.
@@ -297,7 +422,7 @@ function ExplainabilityContent() {
               <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
               <p className="text-xs text-amber-200">
                 No results found yet. Take a quick{' '}
-                <Link href="/assessment" className="underline font-bold hover:text-amber-100">stress check</Link>{' '}
+                <Link href="/assessment" className="underline font-bold hover:text-amber-100">questionnaire</Link>{' '}
                 and we will explain your score in plain words.
               </p>
             </div>
@@ -433,6 +558,133 @@ function ExplainabilityContent() {
             </div>
           )}
 
+          {/* Voice and facial signal trends */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            <GlassCard gradient className="border border-teal-500/20">
+              <div className="mb-4 flex items-start gap-2">
+                <Mic className="mt-0.5 h-5 w-5 text-teal-300" />
+                <div>
+                  <h3 className="font-bold text-white text-base">Voice Stress Check Trend</h3>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    One point per usable voice result; combined checks are saved to your account, while standalone history is local to this browser tab.
+                  </p>
+                </div>
+              </div>
+              {voiceTrendPoints.length > 0 ? (
+                <div className="h-56">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={voiceTrendPoints} margin={{ top: 5, right: 12, left: -18, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="whyVoiceTrend" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#2dd4bf" stopOpacity={0.4} />
+                          <stop offset="100%" stopColor="#2dd4bf" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#33415555" />
+                      <XAxis dataKey="date" stroke="#64748b" fontSize={10} minTickGap={20} />
+                      <YAxis domain={[0, 100]} stroke="#64748b" fontSize={10} />
+                      <Tooltip
+                        contentStyle={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 12, fontSize: 12 }}
+                        labelFormatter={(_label, payload) => payload?.[0]?.payload?.when ?? _label}
+                        formatter={(value: any, _name: any, item: any) => [
+                          `${value}/100 · ${item?.payload?.level ?? 'signal'}`,
+                          `Voice estimate${typeof item?.payload?.confidence === 'number' ? ` · ${Math.round(item.payload.confidence * 100)}% confidence` : ''}`,
+                        ]}
+                      />
+                      <Area type="monotone" dataKey="score" stroke="#2dd4bf" strokeWidth={2.5} fill="url(#whyVoiceTrend)" name="Voice estimate" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  <p>No voice checks recorded yet.</p>
+                  <Link href="/voice" className="mt-2 inline-block text-teal-300 hover:underline">Run a Voice Stress Check →</Link>
+                </div>
+              )}
+            </GlassCard>
+
+            <GlassCard gradient className="border border-violet-500/20">
+              <div className="mb-4 flex items-start gap-2">
+                <ScanFace className="mt-0.5 h-5 w-5 text-violet-300" />
+                <div>
+                  <h3 className="font-bold text-white text-base">Face Scan Trend</h3>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Daily averages of saved face scans over the last 90 days, including scans used in combined checks.
+                  </p>
+                </div>
+              </div>
+              {facialTrendPoints.length > 0 ? (
+                <div className="h-56">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={facialTrendPoints} margin={{ top: 5, right: 12, left: -18, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="whyFaceTrend" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#a78bfa" stopOpacity={0.4} />
+                          <stop offset="100%" stopColor="#a78bfa" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#33415555" />
+                      <XAxis dataKey="date" stroke="#64748b" fontSize={10} minTickGap={20} />
+                      <YAxis domain={[0, 100]} stroke="#64748b" fontSize={10} />
+                      <Tooltip
+                        contentStyle={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 12, fontSize: 12 }}
+                        labelFormatter={(_label, payload) => payload?.[0]?.payload?.when ?? _label}
+                        formatter={(value: any, _name: any, item: any) => [
+                          `${value}/100 · ${item?.payload?.count ?? 0} scans`,
+                          'Expression signal average',
+                        ]}
+                      />
+                      <Area type="monotone" dataKey="score" stroke="#a78bfa" strokeWidth={2.5} fill="url(#whyFaceTrend)" name="Expression signal" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  <p>No saved face scans yet.</p>
+                  <Link href="/facial" className="mt-2 inline-block text-violet-300 hover:underline">Run a Face Scan →</Link>
+                </div>
+              )}
+              <p className="mt-2 text-[10px] text-slate-500">
+                Facial-expression scores are experimental cues, not validated stress measurements.
+              </p>
+            </GlassCard>
+          </div>
+
+          <GlassCard className="border border-slate-700/70">
+            <h3 className="font-bold text-white text-base mb-3">How to read these trends</h3>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs text-slate-300 leading-relaxed">
+              <div className="rounded-xl bg-slate-900/60 p-3">
+                <h4 className="font-semibold text-teal-200 mb-1">Voice</h4>
+                <p>
+                  Each point is one usable voice result on a 0–100 scale. The voice pipeline combines
+                  speech-tone features with word-based analysis when both are available; if one is
+                  unavailable, it uses the usable signal and reports limitations. Standalone voice
+                  history shown here is stored only in this browser tab; saved combined-check results
+                  come from your account.
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-900/60 p-3">
+                <h4 className="font-semibold text-violet-200 mb-1">Face</h4>
+                <p>
+                  Each point is a daily average of saved face-scan snapshots. The expression model
+                  produces probabilities for eight expressions; an illustrative weighted mapping
+                  creates the 0–100 expression index (happy 8, neutral 30, surprise 48, contempt 56,
+                  sadness 66, fear 75, disgust 81, anger 88; probability × weight, summed). The live
+                  display smooths recent frames, while the daily trend averages saved snapshots.
+                  This index is not a validated stress scale.
+                </p>
+              </div>
+            </div>
+            <p className="mt-3 text-[11px] text-slate-500 leading-relaxed">
+              Questionnaire scores describe the past month; voice and face readings describe a moment.
+              They are separate signals, not directly comparable. The SHAP/LIME explanation below is
+              for the questionnaire-based model prediction; voice and face contribute to the combined
+              estimate only when included in a saved Stress Check. Combined checks use experimental,
+              confidence-weighted fusion of available inputs; missing inputs are excluded, not treated
+              as zero. None of these signals is a diagnosis.
+            </p>
+          </GlassCard>
+
           {/* Tab Navigation */}
           <div className="flex gap-2 border-b border-slate-700/50 pb-0">
             {[
@@ -523,30 +775,45 @@ function ExplainabilityContent() {
           {activeTab === 'global' && (
             <GlassCard gradient>
               <h3 className="font-bold text-white text-base mb-1">What Matters Most for Stress Overall</h3>
-              <p className="text-xs text-slate-400 mb-6">
-                These are the factors that influenced your stress the most across your latest result.
+              <p className="text-xs text-slate-400 mb-2">
+                Model-level importance: the average effect of each factor across the population the model
+                was trained on — not just your latest result.
               </p>
-              <div className="space-y-4">
-                {globalImportance.map((item, idx) => (
-                  <div key={item.feature}>
-                    <div className="flex justify-between text-xs font-semibold text-slate-200 mb-1.5">
-                      <span className="flex items-center gap-2">
-                        <span className="w-5 h-5 rounded bg-indigo-500/20 text-indigo-300 text-center leading-5 text-xs font-bold border border-indigo-500/30">
-                          {idx + 1}
-                        </span>
-                        {friendlyFeature(item.feature)}
-                      </span>
-                      <span>{(item.importance * 100).toFixed(1)}%</span>
-                    </div>
-                    <div className="h-3 rounded-full bg-slate-800 p-0.5">
-                      <div
-                        className="h-2 rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-all duration-700"
-                        style={{ width: `${Math.min(item.importance * 100, 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
+              {globalMeta && (
+                <p className="text-[11px] text-slate-500 mb-6">
+                  {globalMeta.method === 'mean_absolute_shap' ? 'Mean |SHAP|' : 'Heuristic weights'} ·{' '}
+                  {globalMeta.model_name}
+                  {globalMeta.sample_size > 0 ? ` · ${globalMeta.sample_size} sampled records` : ''}
+                </p>
+              )}
+              {globalImportance.length === 0 ? (
+                <p className="text-slate-500 text-sm text-center py-8">Global importance is not available yet.</p>
+              ) : (
+                <div className="space-y-4">
+                  {globalImportance.slice(0, 12).map((item, idx) => {
+                    const pct = item.importance_pct ?? item.importance * 100;
+                    return (
+                      <div key={item.feature}>
+                        <div className="flex justify-between text-xs font-semibold text-slate-200 mb-1.5">
+                          <span className="flex items-center gap-2">
+                            <span className="w-5 h-5 rounded bg-indigo-500/20 text-indigo-300 text-center leading-5 text-xs font-bold border border-indigo-500/30">
+                              {idx + 1}
+                            </span>
+                            {friendlyFeature(item.feature)}
+                          </span>
+                          <span>{pct.toFixed(1)}%</span>
+                        </div>
+                        <div className="h-3 rounded-full bg-slate-800 p-0.5">
+                          <div
+                            className="h-2 rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-all duration-700"
+                            style={{ width: `${Math.min(pct, 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </GlassCard>
           )}
         </main>

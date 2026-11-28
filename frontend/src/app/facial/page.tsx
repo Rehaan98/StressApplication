@@ -37,7 +37,8 @@ const LEVEL_BG: Record<string, string> = {
 };
 
 interface FacialResult {
-  id: string;
+  id: string | null;
+  created_at?: string;
   face_detected: boolean;
   dominant_emotion: string;
   emotion_probabilities: Record<string, number>;
@@ -58,7 +59,23 @@ interface HistoryItem {
   created_at: string;
 }
 
-const CAPTURE_INTERVAL_MS = 1500;
+interface FacialDailyTrend {
+  date: string;
+  average_score: number;
+  average_confidence: number;
+  reading_count: number;
+}
+
+const CAPTURE_INTERVAL_MS = 3000;
+const PERSIST_INTERVAL_MS = 30_000;
+const SMOOTHING_WINDOW_SIZE = 5;
+
+function expressionLevel(score: number): string {
+  if (score >= 80) return 'Severe';
+  if (score >= 60) return 'High';
+  if (score >= 35) return 'Moderate';
+  return 'Low';
+}
 
 export default function FacialAnalysisPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -67,6 +84,10 @@ export default function FacialAnalysisPage() {
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
   const armTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const analyzingRef = useRef(false);
+  const recentResultsRef = useRef<FacialResult[]>([]);
+  const sessionScoreStatsRef = useRef({ total: 0, count: 0 });
+  const lastPersistedAtRef = useRef(0);
+  const latestInterventionsRef = useRef<any[]>([]);
 
   const [live, setLive] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -75,14 +96,19 @@ export default function FacialAnalysisPage() {
   const [noFaceWarn, setNoFaceWarn] = useState(false);
   const [result, setResult] = useState<FacialResult | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [dailyTrends, setDailyTrends] = useState<FacialDailyTrend[]>([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
   const [sessionReadings, setSessionReadings] = useState<HistoryItem[]>([]);
   const [readings, setReadings] = useState(0);
   const [sessionAvg, setSessionAvg] = useState<number | null>(null);
+  const [consent, setConsent] = useState(false);
 
   const loadHistory = useCallback(async () => {
     try {
-      const res = await api.getFacialHistory(50);
+      const res = await api.getFacialHistory(200);
       setHistory(res.items ?? []);
+      setDailyTrends(res.daily_trends ?? []);
+      setHistoryTotal(res.total ?? res.items?.length ?? 0);
     } catch {
       // Keep the last known history if a refresh fails.
     }
@@ -107,9 +133,6 @@ export default function FacialAnalysisPage() {
     setLive(false);
     setAnalyzing(false);
     setNoFaceWarn(false);
-    setReadings(0);
-    setSessionAvg(null);
-    setSessionReadings([]);
     if (videoRef.current) videoRef.current.srcObject = null;
   }, []);
 
@@ -133,27 +156,80 @@ export default function FacialAnalysisPage() {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
 
-      const res: FacialResult = await api.analyzeFacial(dataUrl);
+      const capturedAt = Date.now();
+      const shouldPersist = capturedAt - lastPersistedAtRef.current >= PERSIST_INTERVAL_MS;
+      const rawResult = (await api.analyzeFacial(dataUrl, 'webcam', shouldPersist)) as FacialResult;
+      if (shouldPersist && rawResult.id) lastPersistedAtRef.current = capturedAt;
+
+      const nextSessionStats = {
+        total: sessionScoreStatsRef.current.total + rawResult.stress_score,
+        count: sessionScoreStatsRef.current.count + 1,
+      };
+      sessionScoreStatsRef.current = nextSessionStats;
+      setSessionAvg(Math.round(nextSessionStats.total / nextSessionStats.count));
+
+      const recentResults = [...recentResultsRef.current, rawResult].slice(-SMOOTHING_WINDOW_SIZE);
+      recentResultsRef.current = recentResults;
+      const emotionProbabilities = Object.fromEntries(
+        Object.keys(EMOTION_META).map((emotion) => [
+          emotion,
+          recentResults.reduce(
+            (sum, reading) => sum + (reading.emotion_probabilities?.[emotion] ?? 0),
+            0
+          ) / recentResults.length,
+        ])
+      );
+      const probabilityTotal = Object.values(emotionProbabilities).reduce(
+        (sum, probability) => sum + probability,
+        0
+      );
+      if (probabilityTotal > 0) {
+        for (const emotion of Object.keys(emotionProbabilities)) {
+          emotionProbabilities[emotion] /= probabilityTotal;
+        }
+      }
+      const dominantEmotion = Object.entries(emotionProbabilities).sort(
+        (a, b) => b[1] - a[1]
+      )[0]?.[0] ?? rawResult.dominant_emotion;
+      const smoothedScore = Math.round(
+        recentResults.reduce((sum, reading) => sum + reading.stress_score, 0) /
+          recentResults.length
+      );
+      const smoothedConfidence =
+        Math.max(...Object.values(emotionProbabilities));
+      if (rawResult.interventions?.length) {
+        latestInterventionsRef.current = rawResult.interventions;
+      }
+      const res: FacialResult = {
+        ...rawResult,
+        dominant_emotion: dominantEmotion,
+        emotion_probabilities: emotionProbabilities,
+        stress_score: smoothedScore,
+        stress_level: expressionLevel(smoothedScore),
+        confidence_score: smoothedConfidence,
+        interventions: latestInterventionsRef.current,
+      };
+
       setResult(res);
       setNoFaceWarn(false);
       const item: HistoryItem = {
-        id: res.id,
+        id: rawResult.id ?? `session-${capturedAt}`,
         dominant_emotion: res.dominant_emotion,
         stress_score: res.stress_score,
         stress_level: res.stress_level,
         confidence_score: res.confidence_score,
-        created_at: new Date().toISOString(),
+        created_at: rawResult.created_at ?? new Date(capturedAt).toISOString(),
       };
       // Session average is computed from the current session readings only,
-      // not the user's entire history.
-      setSessionReadings((prev) => {
-        const next = [item, ...prev].slice(0, 200);
-        setSessionAvg(Math.round(next.reduce((a, b) => a + b.stress_score, 0) / next.length));
-        return next;
-      });
-      setHistory((prev) => [item, ...prev].slice(0, 50));
+      // not the user's entire history, and uses raw per-frame scores rather
+      // than the rolling-smoothed values shown on the live chart.
+      setSessionReadings((prev) => [item, ...prev].slice(0, 200));
+      if (rawResult.id) {
+        setHistory((prev) => [item, ...prev.filter((reading) => reading.id !== item.id)].slice(0, 200));
+        setHistoryTotal((total) => total + 1);
+        notifyDataUpdated();
+      }
       setReadings((r) => r + 1);
-      notifyDataUpdated();
     } catch (err: any) {
       const detail = err?.response?.data?.detail;
       if (detail === 'No face detected in the frame.') {
@@ -178,6 +254,15 @@ export default function FacialAnalysisPage() {
         video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
         audio: false,
       });
+      recentResultsRef.current = [];
+      sessionScoreStatsRef.current = { total: 0, count: 0 };
+      latestInterventionsRef.current = [];
+      lastPersistedAtRef.current = 0;
+      setReadings(0);
+      setSessionAvg(null);
+      setSessionReadings([]);
+      setResult(null);
+      setNoFaceWarn(false);
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -212,9 +297,19 @@ export default function FacialAnalysisPage() {
       : 'Low';
 
   const chartData = [...sessionReadings].reverse().map((h, i) => ({
-    name: `#${i + 1}`,
+    name: new Date(h.created_at).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }),
     score: h.stress_score,
     level: h.stress_level,
+  }));
+  const dailyTrendData = dailyTrends.map((trend) => ({
+    date: trend.date,
+    average_score: trend.average_score,
+    reading_count: trend.reading_count,
+    average_confidence: trend.average_confidence,
   }));
 
   return (
@@ -230,9 +325,9 @@ export default function FacialAnalysisPage() {
                 <ScanFace className="w-8 h-8 text-white" />
               </div>
               <div>
-                <h1 className="text-2xl md:text-3xl font-extrabold text-white">Face Stress Scanner</h1>
-                <p className="text-sm text-slate-300 mt-1">
-                  Our AI reads your facial expressions through your webcam to spot stress in real time
+                  <h1 className="text-2xl md:text-3xl font-extrabold text-white">Facial Expression Monitor</h1>
+                  <p className="text-sm text-slate-300 mt-1">
+                  Tracks expression patterns over time. Facial appearance alone cannot reliably measure stress.
                 </p>
               </div>
             </div>
@@ -306,6 +401,21 @@ export default function FacialAnalysisPage() {
                 <canvas ref={canvasRef} className="hidden" />
               </div>
 
+              <label className="mt-4 flex items-start gap-2.5 text-xs text-slate-400 leading-relaxed cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={consent}
+                  onChange={e => setConsent(e.target.checked)}
+                  className="mt-0.5 accent-violet-500"
+                />
+                <span>
+                  I consent to my webcam frames being sent to the stress-analysis service.
+                  Images are processed for analysis and never stored. One expression snapshot is
+                  saved about every 30 seconds; interim live results are not saved. The display
+                  smooths the most recent five frames.
+                </span>
+              </label>
+
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   {noFaceWarn && live && (
@@ -315,18 +425,19 @@ export default function FacialAnalysisPage() {
                   )}
                   {!noFaceWarn && live && (
                     <p className="text-xs text-slate-400 flex items-center gap-1.5">
-                      <Timer className="w-3.5 h-3.5" /> Analyzing every {CAPTURE_INTERVAL_MS / 1000}s · {readings} readings taken
+                       <Timer className="w-3.5 h-3.5" /> Analyzing every {CAPTURE_INTERVAL_MS / 1000}s · {readings} frames · saving about every {PERSIST_INTERVAL_MS / 1000}s
                     </p>
                   )}
                   {!live && !cameraError && (
-                    <p className="text-xs text-slate-400">Your video stays on this device — only a small anonymized frame is sent for analysis.</p>
+                    <p className="text-xs text-slate-400">Frames are sent to the analysis service, but images are not stored. Only periodic expression snapshots are saved.</p>
                   )}
                 </div>
                 {!live ? (
                   <button
                     onClick={startCamera}
-                    disabled={starting}
-                    className="px-6 py-3 rounded-xl font-bold text-sm bg-gradient-to-r from-violet-600 to-cyan-500 hover:from-violet-500 hover:to-cyan-400 text-white shadow-lg glow-primary flex items-center gap-2 transition-all disabled:opacity-60"
+                    disabled={starting || !consent}
+                    title={!consent ? 'Please review and accept the consent notice first.' : undefined}
+                    className="px-6 py-3 rounded-xl font-bold text-sm bg-gradient-to-r from-violet-600 to-cyan-500 hover:from-violet-500 hover:to-cyan-400 text-white shadow-lg glow-primary flex items-center gap-2 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     {starting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
                     {starting ? 'Starting Camera…' : 'Start Live Scan'}
@@ -347,7 +458,7 @@ export default function FacialAnalysisPage() {
               <div className="flex items-center justify-between border-b border-slate-700/50 pb-3 mb-4">
                 <div className="flex items-center gap-2">
                   <Activity className="w-5 h-5 text-violet-400" />
-                  <h3 className="font-bold text-white text-base">Your Emotions Right Now</h3>
+                   <h3 className="font-bold text-white text-base">Expression Signal (Experimental)</h3>
                 </div>
                 {result && (
                   <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold border ${LEVEL_BG[result.stress_level] ?? ''}`}>
@@ -360,7 +471,7 @@ export default function FacialAnalysisPage() {
                 <div className="flex flex-col items-center justify-center flex-1 py-10 text-center text-slate-500">
                   <ScanFace className="w-14 h-14 text-slate-600 mb-3" />
                   <p className="text-sm font-medium">Waiting for analysis</p>
-                  <p className="text-xs mt-1 max-w-[220px]">Start the live scan to read your facial expressions in real time</p>
+                   <p className="text-xs mt-1 max-w-[220px]">Start the scan to estimate visible expression patterns</p>
                 </div>
               ) : (
                 <>
@@ -369,12 +480,18 @@ export default function FacialAnalysisPage() {
                     <div className={`text-xl font-extrabold ${meta?.color ?? 'text-slate-200'}`}>
                       {meta?.label ?? result.dominant_emotion}
                     </div>
+                    <p className="mt-1 text-sm font-semibold text-slate-200">
+                      Expression signal index: {result.stress_score}/100 · {result.stress_level}
+                    </p>
                     <p className="text-[11px] text-slate-500 mt-1">
-                      How sure: {(result.confidence_score * 100).toFixed(0)}% · Analysed in {result.processing_ms}ms
+                      Top emotion probability: {(result.confidence_score * 100).toFixed(0)}% · {result.model} · {result.processing_ms}ms
                     </p>
                   </div>
 
-                  <StressGauge level={result.stress_level} score={result.stress_score} />
+                   <StressGauge level={result.stress_level} score={result.stress_score} labelPrefix="Expression Signal" />
+                   <p className="-mt-2 text-center text-[10px] leading-relaxed text-slate-500">
+                     This experimental index is inferred from expression labels, not a validated stress measurement or diagnosis.
+                   </p>
 
                   <div className="mt-4 space-y-2">
                     {sortedEmotions.map(([emotion, prob]) => {
@@ -392,9 +509,9 @@ export default function FacialAnalysisPage() {
                   </div>
 
                   <div className="mt-4 pt-3 border-t border-slate-700/50 flex items-center justify-between text-xs">
-                    <span className="text-slate-400">Session average</span>
+                    <span className="text-slate-400">Session average · {readings} scans</span>
                     <span className={`font-extrabold text-base ${sessionAvg === null ? 'text-slate-500' : LEVEL_COLOR[sessionLevel ?? ''] ?? 'text-slate-200'}`}>
-                      {sessionAvg === null ? '—' : sessionAvg}
+                      {sessionAvg === null ? '—' : `${sessionAvg}/100`}
                     </span>
                   </div>
                 </>
@@ -407,8 +524,8 @@ export default function FacialAnalysisPage() {
             <div>
               <div className="flex items-center gap-2 mb-3">
                 <Sparkles className="w-5 h-5 text-cyan-400" />
-                <h3 className="font-bold text-white text-base">Coping Exercises for You (Coping Help)</h3>
-                <span className="text-xs text-slate-400">matched to how you are feeling right now</span>
+                <h3 className="font-bold text-white text-base">Optional Coping Exercises</h3>
+                <span className="text-xs text-slate-400">suggested from the estimated expression</span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                 {result.interventions.map((iv) => (
@@ -423,7 +540,7 @@ export default function FacialAnalysisPage() {
             <div className="flex items-center justify-between border-b border-slate-700/50 pb-3 mb-4">
               <div className="flex items-center gap-2">
                 <Activity className="w-5 h-5 text-indigo-400" />
-                <h3 className="font-bold text-white text-base">Session Stress Trend</h3>
+                <h3 className="font-bold text-white text-base">Live Expression Signal Trend</h3>
               </div>
               {sessionReadings.length > 0 && (
                 <div className="flex items-center gap-2">
@@ -436,16 +553,16 @@ export default function FacialAnalysisPage() {
 
             {sessionReadings.length === 0 ? (
               <div className="text-center py-10 text-slate-500 text-sm">
-                No scans in this session yet — start the live scan above.
+                No frames analyzed in this session yet — start the live scan above.
                 {history.length > 0 && (
-                  <p className="text-xs text-slate-600 mt-2">You have {history.length} past scan{history.length > 1 ? 's' : ''} on record.</p>
+                  <p className="text-xs text-slate-600 mt-2">You have {historyTotal} saved scan snapshots on record.</p>
                 )}
               </div>
             ) : (
               <>
                 <div className="h-64">
                   <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={chartData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
+                  <AreaChart data={chartData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
                       <defs>
                         <linearGradient id="stressGrad" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="0%" stopColor="#a78bfa" stopOpacity={0.5} />
@@ -453,17 +570,20 @@ export default function FacialAnalysisPage() {
                         </linearGradient>
                       </defs>
                       <CartesianGrid strokeDasharray="3 3" stroke="#33415555" />
-                      <XAxis dataKey="name" stroke="#64748b" fontSize={11} />
+                      <XAxis dataKey="name" stroke="#64748b" fontSize={11} minTickGap={24} />
                       <YAxis domain={[0, 100]} stroke="#64748b" fontSize={11} />
                       <Tooltip
                         contentStyle={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 12, fontSize: 12 }}
                         labelStyle={{ color: '#94a3b8' }}
-                        formatter={(v: any) => [`${v} / 100`, 'Stress Score']}
+                        formatter={(v: any) => [`${v} / 100`, 'Expression signal']}
                       />
                       <Area type="monotone" dataKey="score" stroke="#a78bfa" strokeWidth={2.5} fill="url(#stressGrad)" />
                     </AreaChart>
                   </ResponsiveContainer>
                 </div>
+                <p className="mt-2 text-[10px] text-slate-500">
+                  Live points are smoothed over the latest five frames (about 15 seconds). This trend remains visible after you stop the scan and resets when you start a new session.
+                </p>
 
                 <div className="mt-4 pt-3 border-t border-slate-700/50 flex flex-wrap gap-2 text-xs">
                   {sessionReadings.slice(0, 12).map((h, i) => (
@@ -477,8 +597,8 @@ export default function FacialAnalysisPage() {
 
             {history.length > 0 && (
               <div className="mt-4 pt-4 border-t border-slate-700/50">
-                <p className="text-[11px] text-slate-500 font-semibold uppercase tracking-wider mb-2">
-                  Past scans on record · {history.length}
+                  <p className="text-[11px] text-slate-500 font-semibold uppercase tracking-wider mb-2">
+                  Saved snapshots · {Math.min(history.length, historyTotal)} of {historyTotal}
                 </p>
                 <div className="flex flex-wrap gap-2 text-xs">
                   {history.slice(0, 15).map((h, i) => (
@@ -488,6 +608,58 @@ export default function FacialAnalysisPage() {
                   ))}
                 </div>
               </div>
+            )}
+          </GlassCard>
+
+          <GlassCard gradient>
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-white text-base">90-Day Facial Expression Trend</h3>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Daily averages of saved snapshots; compare patterns over time, not as a stress diagnosis.
+                </p>
+              </div>
+              {dailyTrendData.length > 0 && (
+                <span className="text-xs text-slate-400">
+                  Latest daily average: {dailyTrendData[dailyTrendData.length - 1].average_score}/100
+                </span>
+              )}
+            </div>
+            {dailyTrendData.length > 0 ? (
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={dailyTrendData} margin={{ top: 5, right: 12, left: -16, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="facialDailyTrend" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#22d3ee" stopOpacity={0.4} />
+                        <stop offset="100%" stopColor="#22d3ee" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#33415555" />
+                    <XAxis dataKey="date" stroke="#64748b" fontSize={10} minTickGap={20} />
+                    <YAxis domain={[0, 100]} stroke="#64748b" fontSize={11} />
+                    <Tooltip
+                      contentStyle={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 12, fontSize: 12 }}
+                      formatter={(value: any, _name: any, item: any) => [
+                        `${value} / 100 · ${item?.payload?.reading_count ?? 0} snapshots`,
+                        'Daily expression average',
+                      ]}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="average_score"
+                      stroke="#22d3ee"
+                      strokeWidth={2.5}
+                      fill="url(#facialDailyTrend)"
+                      name="Daily expression average"
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <p className="py-10 text-center text-sm text-slate-500">
+                Daily trends appear after saved snapshots are collected during a scan.
+              </p>
             )}
           </GlassCard>
         </main>

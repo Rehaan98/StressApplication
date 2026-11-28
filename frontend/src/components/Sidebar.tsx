@@ -3,14 +3,17 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, ClipboardList, Activity, Eye, Sparkles, BarChart2, ShieldCheck, Settings, LogOut, ScanFace, HeartHandshake } from 'lucide-react';
+import { LayoutDashboard, ClipboardList, Activity, Eye, Sparkles, BarChart2, ShieldCheck, Settings, LogOut, ScanFace, HeartHandshake, Watch, Mic, Layers } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 
 const NAV_ITEMS = [
   { label: 'Home', href: '/dashboard', icon: LayoutDashboard },
   { label: 'Talk to Companion', href: '/conversation', icon: HeartHandshake },
   { label: 'Face Stress Scan', href: '/facial', icon: ScanFace },
-  { label: 'Stress Check', href: '/assessment', icon: ClipboardList },
+  { label: 'Voice Stress Check', href: '/voice', icon: Mic },
+  { label: 'Fitness Tracker', href: '/tracker', icon: Watch },
+  { label: 'Stress Check', href: '/stress-check', icon: Layers },
+  { label: 'Questionnaire', href: '/assessment', icon: ClipboardList },
   { label: 'My Results', href: '/predictions', icon: Activity },
   { label: 'Why This Score', href: '/explainability', icon: Eye },
   { label: 'Coping Help', href: '/rag-coping', icon: Sparkles },

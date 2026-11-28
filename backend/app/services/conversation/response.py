@@ -786,7 +786,7 @@ Rules you MUST follow:
 - Never diagnose or treat any mental-health condition; never say "everything is fine" to someone struggling.
 - Never pressure the user to share personal details. Respect stop / topic-change / declined suggestions.
 - Understand negation, tense and subject: "I'm not stressed" is not stress; "my friend is lonely" is about someone else; past memories are not current crises; "I'm happy" needs no exercise.
-- Stress-detection context (if given) only adapts tone; uncertain predictions must not drive the reply. Always trust what the user says over the numbers.
+- User-shared stress context may help you understand their recent check and offer relevant support. Treat every score as an uncertain wellness signal, never a diagnosis or proof of how the user feels. If it conflicts with their words, trust the user and ask gently rather than asserting the score.
 - For possible self-harm or suicidal intent: respond calmly, acknowledge distress, ask directly about immediate safety, encourage a trusted person / professional / local emergency or crisis line.
 - Keep replies under 70 words. No bullet lists unless guiding an exercise. No medical jargon."""
 
@@ -814,7 +814,10 @@ async def generate_with_llm(
     if lang_summary:
         messages.append({"role": "system", "content": f"Language understanding: {lang_summary}"})
     if stress_summary:
-        messages.append({"role": "system", "content": f"Stress context (adapt tone only): {stress_summary}"})
+        messages.append({
+            "role": "system",
+            "content": f"User-shared recent wellness signals (use gently, not as a diagnosis): {stress_summary}",
+        })
     for turn in history[-10:]:
         role = "assistant" if turn.get("role") == "assistant" else "user"
         content = str(turn.get("text", ""))[:800]
@@ -862,12 +865,55 @@ def _lang_summary(lang: Dict[str, Any]) -> str:
 
 def _stress_summary(stress: StressContext) -> str:
     if stress.stress_score is None and not stress.stress_level:
-        return "no stress detection available — rely on the user's words"
-    return (
-        f"band={stress.band()}, level={stress.stress_level}, "
-        f"score={stress.stress_score}, confidence={stress.confidence}, "
-        f"trend={stress.trend}, uncertain={stress.is_uncertain()}"
-    )
+        summary = "no stress detection available — rely on the user's words"
+    else:
+        summary = (
+            f"band={stress.band()}, level={stress.stress_level}, "
+            f"score={stress.stress_score}, confidence={stress.confidence}, "
+            f"trend={stress.trend}, uncertain={stress.is_uncertain()}"
+        )
+
+    signals = []
+    questionnaire = stress.questionnaire_indicators
+    if questionnaire:
+        pss_total = questionnaire.get("pss_total")
+        pss_level = questionnaire.get("level")
+        if pss_total is not None:
+            signals.append(
+                f"questionnaire (past month): PSS-10 {pss_total}/40"
+                + (f", {pss_level}" if pss_level else "")
+            )
+
+    voice = stress.voice_indicators
+    if voice:
+        voice_level = voice.get("level")
+        voice_score = voice.get("score")
+        voice_signal = "voice (current speech)"
+        if voice_level:
+            voice_signal += f": {str(voice_level)[:24]}"
+        if isinstance(voice_score, (int, float)):
+            voice_signal += f", signal {float(voice_score):.0f}/100"
+        if voice.get("audio_level"):
+            voice_signal += f", audio quality {str(voice['audio_level'])[:24]}"
+        signals.append(voice_signal)
+
+    face = stress.webcam_indicators
+    if face:
+        face_level = face.get("level")
+        face_score = face.get("score")
+        face_emotion = face.get("emotion")
+        face_signal = "facial-expression cue (experimental)"
+        if face_emotion:
+            face_signal += f": {str(face_emotion)[:24]}"
+        if face_level:
+            face_signal += f", mapped band {str(face_level)[:24]}"
+        if isinstance(face_score, (int, float)):
+            face_signal += f", index {float(face_score):.0f}/100"
+        signals.append(face_signal)
+
+    if signals:
+        summary += "; available signals: " + "; ".join(signals)
+    return summary
 
 
 def _memory_summary(session: ConversationSession) -> str:

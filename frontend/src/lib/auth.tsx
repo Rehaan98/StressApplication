@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { api } from './api';
+import { api, session } from './api';
 
 interface User {
   id: string;
@@ -38,9 +38,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
 
   const logout = useCallback(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('token');
-    }
+    session.clear();
     setUser(null);
     router.push('/login');
   }, [router]);
@@ -49,6 +47,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const me = await api.getMe();
       setUser(me);
+      session.saveUser(me);
     } catch {
       setUser(null);
     }
@@ -60,7 +59,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const initAuth = async () => {
       // Returns true if a fetch was actually needed/performed.
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      const token = session.getAccessToken();
 
       if (!token) {
         if (user !== null) {
@@ -84,7 +83,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const me = await api.getMe();
         if (!cancelled) setUser(me);
       } catch {
-        localStorage.removeItem('token');
+        session.clear();
         if (!cancelled) setUser(null);
         if (!PUBLIC_PATHS.includes(pathname)) {
           router.push('/login');

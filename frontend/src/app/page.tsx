@@ -8,14 +8,14 @@ const FEATURES = [
   {
     icon: ScanFace,
     title: 'Face Stress Scan',
-    desc: 'Our AI looks at your facial expressions through your webcam and shows you your stress level live — anger, fear, sadness, joy and more, in real time.',
+    desc: 'The webcam scan classifies visible facial expressions and shows an experimental expression signal over time. It cannot determine or diagnose stress by itself.',
     hover: 'hover:border-violet-500/40',
     iconBg: 'bg-violet-500/10 text-violet-400 border-violet-500/20',
   },
   {
     icon: Activity,
-    title: 'Simple Stress Check',
-    desc: 'Answer a few short questions about your sleep, work and feelings. Every question is optional — skip anything you prefer not to answer.',
+    title: 'Stress Questionnaire',
+    desc: 'Answer short questions about your feelings, sleep and work. The first three are required; the remaining questions are optional.',
     hover: 'hover:border-indigo-500/40',
     iconBg: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20',
   },
@@ -37,8 +37,8 @@ const FEATURES = [
 
 const STEPS = [
   { num: '01', title: 'Allow Webcam Access', desc: 'Your camera feed stays on your device — only small anonymized pictures are analyzed.' },
-  { num: '02', title: 'Live Expression Reading', desc: 'Our AI checks your facial expression every 2.5 seconds and reads your emotions.' },
-  { num: '03', title: 'Instant Stress Insights', desc: 'See your stress level from 0–100, with emotion details and your progress over time.' },
+  { num: '02', title: 'Live Expression Reading', desc: 'The model classifies visible expressions about every 3 seconds and smooths recent readings.' },
+  { num: '03', title: 'Expression Trends', desc: 'Review an experimental expression signal and trends over time; facial cues are not a stress diagnosis.' },
   { num: '04', title: 'Tailored Coping Plan', desc: 'Get easy, evidence-based exercises matched to how you are feeling right now.' },
 ];
 
@@ -77,15 +77,15 @@ export default function LandingPage() {
         </h1>
 
         <p className="text-lg md:text-xl text-slate-300 max-w-2xl mt-6 leading-relaxed">
-          Answer a few simple questions, or let our AI read your facial expressions through your webcam.
-          We then show you <span className="text-violet-300 font-semibold">how stressed you are</span>, why that might be,
+          Answer a few simple questions, or optionally review facial-expression signals from your webcam.
+          We help you explore <span className="text-violet-300 font-semibold">possible stress factors</span>, why they might matter,
           and give you <span className="text-cyan-300 font-semibold">easy, step-by-step coping exercises</span> you can start right away.
         </p>
 
         <div className="flex flex-col sm:flex-row items-center gap-4 mt-10">
           <Link href="/facial" className="w-full sm:w-auto px-8 py-4 rounded-xl text-base font-bold bg-gradient-to-r from-violet-600 to-cyan-500 hover:from-violet-500 hover:to-cyan-400 text-white shadow-xl glow-pulse flex items-center justify-center gap-3 transition-all">
             <ScanFace className="w-5 h-5" />
-            <span>Try the Live Facial Stress Scan</span>
+            <span>Try the Live Face Scan</span>
             <ArrowRight className="w-5 h-5" />
           </Link>
           <Link href="/dashboard" className="w-full sm:w-auto px-8 py-4 rounded-xl text-base font-semibold glass-morphism border-slate-700 text-slate-200 hover:bg-slate-800/60 flex items-center justify-center gap-2 transition-all">
@@ -130,7 +130,7 @@ export default function LandingPage() {
         <div className="flex flex-wrap items-center justify-center gap-x-8 gap-y-3 mt-20 text-xs text-slate-400">
           <span className="flex items-center gap-2"><Shield className="w-4 h-4 text-emerald-400" /> Private — your pictures are never stored</span>
           <span className="flex items-center gap-2"><HeartPulse className="w-4 h-4 text-rose-400" /> Exercises backed by health research</span>
-          <span className="flex items-center gap-2"><CheckCircle2 className="w-4 h-4 text-cyan-400" /> 97% accurate at spotting stress</span>
+          <span className="flex items-center gap-2"><CheckCircle2 className="w-4 h-4 text-cyan-400" /> Wellness signals, not a diagnosis</span>
           <span className="flex items-center gap-2"><Camera className="w-4 h-4 text-violet-400" /> Works live, ready for many users</span>
         </div>
       </main>

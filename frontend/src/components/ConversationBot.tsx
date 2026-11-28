@@ -22,6 +22,9 @@ export interface CompanionStressContext {
   stress_level?: string;
   confidence?: number;
   trend?: string;
+  voice_indicators?: Record<string, unknown>;
+  webcam_indicators?: Record<string, unknown>;
+  questionnaire_indicators?: Record<string, unknown>;
 }
 
 interface ChatMsg {
@@ -126,6 +129,7 @@ export const ConversationBot: React.FC<{
   const sessionRef = useRef("");
   const shareRef = useRef(shareStress);
   const stressRef = useRef(initialStressContext);
+  const autoShareAppliedRef = useRef(!!initialStressContext);
   // Mic-liveness tracking: distinguishes "heard sound, transcription failed"
   // (e.g. Brave blocks the speech service) from genuine silence.
   const streamRef = useRef<MediaStream | null>(null);
@@ -151,6 +155,15 @@ export const ConversationBot: React.FC<{
   shareRef.current = shareStress;
   stressRef.current = initialStressContext;
   handsFreeRef.current = handsFree;
+
+  // Stress context may arrive asynchronously after the conversation page loads.
+  // Enable the visible sharing toggle once when that first reading arrives.
+  useEffect(() => {
+    if (initialStressContext && !autoShareAppliedRef.current) {
+      autoShareAppliedRef.current = true;
+      setShareStress(true);
+    }
+  }, [initialStressContext]);
 
   const stopAudioGraph = useCallback(() => {
     if (rafRef.current) {
@@ -330,6 +343,9 @@ export const ConversationBot: React.FC<{
             ...(stress.stress_level ? { stress_level: stress.stress_level } : {}),
             ...(stress.confidence !== undefined ? { confidence: stress.confidence } : {}),
             ...(stress.trend ? { trend: stress.trend } : {}),
+            ...(stress.voice_indicators ? { voice_indicators: stress.voice_indicators } : {}),
+            ...(stress.webcam_indicators ? { webcam_indicators: stress.webcam_indicators } : {}),
+            ...(stress.questionnaire_indicators ? { questionnaire_indicators: stress.questionnaire_indicators } : {}),
           },
         } : {}),
       });
@@ -755,7 +771,7 @@ export const ConversationBot: React.FC<{
     }]);
     setSessionId("");
     setEnded(true);
-  }, [stopSpeaking]);
+  }, [stopSpeaking, stopAudioGraph]);
 
   const toggleVoice = useCallback(() => {
     if (voiceOn) stopSpeaking();
@@ -857,7 +873,7 @@ export const ConversationBot: React.FC<{
             onChange={(e) => setShareStress(e.target.checked)}
             className="accent-teal-400"
           />
-          Share my latest stress reading{stressSourceLabel ? ` (${stressSourceLabel})` : ""} so the companion can adapt its tone
+          Share my latest stress summary{stressSourceLabel ? ` (${stressSourceLabel})` : ""} so the companion can adapt its support. No audio or images are shared here.
         </label>
       )}
 

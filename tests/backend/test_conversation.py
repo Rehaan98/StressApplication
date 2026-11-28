@@ -11,6 +11,8 @@ from backend.app.main import app
 from backend.app.services.conversation import start_conversation, handle_message, end_conversation
 from backend.app.services.conversation.activities import select_activity, ACTIVITIES
 from backend.app.services.conversation.safety import safety_check
+from backend.app.services.conversation.context import StressContext
+from backend.app.services.conversation.response import _stress_summary
 
 
 async def _reply(message, stress_context=None):
@@ -192,6 +194,23 @@ async def test_stress_context_adapts_without_dictating():
     assert "no pressure" in r_unc["reply"].lower()
 
 
+def test_companion_context_includes_shared_modality_summaries():
+    stress = StressContext.from_payload({
+        "stress_score": 0.72,
+        "stress_level": "High",
+        "confidence": 0.78,
+        "questionnaire_indicators": {"pss_total": 29, "level": "High"},
+        "voice_indicators": {"score": 68, "level": "High", "audio_level": "normal"},
+        "webcam_indicators": {"score": 73, "level": "High", "emotion": "fear"},
+    })
+
+    summary = _stress_summary(stress)
+
+    assert "questionnaire (past month): PSS-10 29/40" in summary
+    assert "voice (current speech): High, signal 68/100" in summary
+    assert "facial-expression cue (experimental): fear" in summary
+
+
 @pytest.mark.asyncio
 async def test_no_detection_still_helpful():
     r = await _reply("I've had a long day.")
@@ -240,7 +259,14 @@ async def test_api_start_message_history_end(auth_token):
         msg = await client.post("/api/v1/conversation/message", json={
             "session_id": sid,
             "message": "I'm feeling stressed.",
-            "stress_context": {"stress_level": "Moderate", "confidence": 0.7, "trend": "stable"},
+            "stress_context": {
+                "stress_score": 0.68,
+                "stress_level": "Moderate",
+                "confidence": 0.7,
+                "questionnaire_indicators": {"pss_total": 23, "level": "Moderate"},
+                "voice_indicators": {"score": 64, "level": "Moderate"},
+                "webcam_indicators": {"score": 59, "level": "Moderate", "emotion": "neutral"},
+            },
         }, headers=headers)
         assert msg.status_code == 200, msg.text
         body = msg.json()

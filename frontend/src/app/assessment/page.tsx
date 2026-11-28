@@ -9,18 +9,23 @@ import { api } from '@/lib/api';
 import { notifyDataUpdated } from '@/lib/liveData';
 import { ClipboardList, ChevronRight, ChevronLeft, Send, CheckCircle2 } from 'lucide-react';
 
+// Canonical PSS-10 item order (Cohen, Kamarck & Mermelstein, 1983).
+// Items 4, 5, 7 and 8 are positively worded and reverse-scored server-side.
 const PSS_QUESTIONS = [
   "In the last month, how often have you been upset because of something that happened unexpectedly?",
   "In the last month, how often have you felt that you were unable to control the important things in your life?",
   "In the last month, how often have you felt nervous and stressed?",
   "In the last month, how often have you felt confident about your ability to handle your personal problems?",
   "In the last month, how often have you felt that things were going your way?",
+  "In the last month, how often have you found that you could not cope with all the things that you had to do?",
   "In the last month, how often have you been able to control irritations in your life?",
   "In the last month, how often have you felt that you were on top of things?",
   "In the last month, how often have you been angered because of things that were outside of your control?",
-  "In the last month, how often have you been unable to control the way you spend your time?",
   "In the last month, how often have you felt difficulties were piling up so high that you could not overcome them?",
 ];
+
+// Require the first three PSS-10 items; the remaining seven stay optional.
+const REQUIRED_PSS_QUESTION_INDICES = [0, 1, 2];
 
 const SCALE = [
   { label: "Never", value: 0 },
@@ -71,8 +76,17 @@ export default function AssessmentPage() {
 
   const answeredCount = Object.keys(pss).length;
   const answered = (q: string) => pss[q] !== undefined;
+  const unansweredRequiredCount = REQUIRED_PSS_QUESTION_INDICES.filter(
+    (index) => !answered(`q${index + 1}`)
+  ).length;
+  const requiredQuestionsAnswered = unansweredRequiredCount === 0;
 
   const handleSubmit = async () => {
+    if (!requiredQuestionsAnswered) {
+      setStep(0);
+      return;
+    }
+
     setLoading(true);
     setError('');
     try {
@@ -106,9 +120,9 @@ export default function AssessmentPage() {
           <div className="mb-8">
             <h1 className="text-3xl font-extrabold text-white flex items-center gap-3">
               <ClipboardList className="w-8 h-8 text-indigo-400" />
-              Stress Check
+              Stress Questionnaire
             </h1>
-            <p className="text-slate-400 mt-2 text-sm">Answer as many questions as you like — every question is optional. Skipped items are scored as neutral.</p>
+            <p className="text-slate-400 mt-2 text-sm">Questions 1–3 are required. The remaining questions are optional and skipped items are scored as neutral.</p>
           </div>
 
           {/* Step Progress Bar */}
@@ -133,11 +147,11 @@ export default function AssessmentPage() {
               <div className="flex items-center justify-between mb-6">
                 <h2 className="text-lg font-bold text-white">How have you felt this month?</h2>
                 <span className={`text-xs font-bold px-3 py-1.5 rounded-full border ${
-                  answeredCount === 10
+                  requiredQuestionsAnswered
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                     : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
                 }`}>
-                  {answeredCount} / 10 answered {answeredCount < 10 && '· optional'}
+                  {answeredCount} / 10 answered · {REQUIRED_PSS_QUESTION_INDICES.length - unansweredRequiredCount} / {REQUIRED_PSS_QUESTION_INDICES.length} required
                 </span>
               </div>
               <div className="space-y-6">
@@ -150,15 +164,20 @@ export default function AssessmentPage() {
                   >
                     <p className="text-sm text-slate-200 font-medium mb-3">
                       <span className="text-indigo-400 font-bold">Q{i + 1}.</span> {q}
-                      {!answered(`q${i + 1}`) && (
-                        <span className="ml-2 text-[10px] font-bold uppercase tracking-wider text-amber-400/80">· skipped</span>
-                      )}
+                      {REQUIRED_PSS_QUESTION_INDICES.includes(i) ? (
+                        <span className="ml-2 text-[10px] font-bold uppercase tracking-wider text-rose-300">· required</span>
+                      ) : !answered(`q${i + 1}`) ? (
+                        <span className="ml-2 text-[10px] font-bold uppercase tracking-wider text-amber-400/80">· optional</span>
+                      ) : null}
                     </p>
                     <div className="flex flex-wrap gap-2">
                       {SCALE.map((s) => (
                         <button
                           key={s.value}
-                          onClick={() => setPss(prev => ({ ...prev, [`q${i + 1}`]: s.value }))}
+                          onClick={() => {
+                            setPss(prev => ({ ...prev, [`q${i + 1}`]: s.value }));
+                            setError('');
+                          }}
                           className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all
                             ${pss[`q${i + 1}`] === s.value
                               ? 'bg-indigo-600 border-indigo-400 text-white'
@@ -173,15 +192,16 @@ export default function AssessmentPage() {
               </div>
               <div className="mt-8 flex justify-between items-center">
                 <span className="text-xs text-slate-500">
-                  {answeredCount === 0
-                    ? 'Tip: you can skip this section entirely and continue.'
+                  {!requiredQuestionsAnswered
+                    ? `${unansweredRequiredCount} required question${unansweredRequiredCount > 1 ? 's' : ''} must be answered before continuing.`
                     : answeredCount < 10
-                      ? `${10 - answeredCount} question${10 - answeredCount > 1 ? 's' : ''} skipped — will be scored as "Sometimes" (neutral).`
+                      ? `${10 - answeredCount} optional question${10 - answeredCount > 1 ? 's' : ''} skipped — scored as "Sometimes" (neutral).`
                       : 'All questions answered. Great job!'}
                 </span>
                 <button
                   onClick={() => setStep(1)}
-                  className="px-6 py-2.5 rounded-xl font-bold text-sm bg-gradient-to-r from-indigo-600 to-cyan-500 text-white flex items-center gap-2 transition-all"
+                  disabled={!requiredQuestionsAnswered}
+                  className="px-6 py-2.5 rounded-xl font-bold text-sm bg-gradient-to-r from-indigo-600 to-cyan-500 text-white flex items-center gap-2 transition-all disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Next: Your Body & Sleep <ChevronRight className="w-4 h-4" />
                 </button>
@@ -299,7 +319,7 @@ export default function AssessmentPage() {
                   </div>
                   {answeredCount < 10 && (
                     <p className="text-[11px] text-amber-300/80 mt-2">
-                      {10 - answeredCount} skipped item{10 - answeredCount > 1 ? 's' : ''} scored as &quot;Sometimes&quot; (2) — neutral value.
+                      {10 - answeredCount} optional skipped item{10 - answeredCount > 1 ? 's' : ''} scored as &quot;Sometimes&quot; (2) — neutral value.
                     </p>
                   )}
                 </div>

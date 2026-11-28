@@ -19,6 +19,13 @@ class MultimodalTrend(BaseModel):
     category: str
     score: float
     modalities: List[str] = []
+    timestamp: Optional[str] = None
+    voice_score: Optional[float] = None  # normalized 0-1 signal
+    voice_level: Optional[str] = None
+    voice_confidence: Optional[float] = None
+    facial_score: Optional[float] = None  # normalized 0-1 expression signal
+    facial_level: Optional[str] = None
+    facial_confidence: Optional[float] = None
 
 class AnalyticsOverviewResponse(BaseModel):
     total_assessments: int

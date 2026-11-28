@@ -179,6 +179,11 @@ async def test_api_full_and_partial_combos(auth_token, assessment_id):
         assert r.status_code == 200, r.text
         assert set(r.json()["available_modalities"]) == {"questionnaire", "voice"}
 
+        analytics = await client.get("/api/v1/analytics/user", headers=headers)
+        assert analytics.status_code == 200, analytics.text
+        voice_points = [p for p in analytics.json()["multimodal_trends"] if p.get("voice_score") is not None]
+        assert voice_points, "Saved voice scores should be available to modality trend charts."
+
         # Voice audio + words.
         r = await client.post("/api/v1/multimodal/assess",
                               json={"voice_audio_base64": audio,

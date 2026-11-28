@@ -18,17 +18,18 @@ class StressService:
         
         total_pss = sum(normal_items) + sum([4 - item for item in reverse_items])
         
-        # Use real-time tracker data if provided, otherwise use assessment data
-        heart_rate = data.tracker_heart_rate or data.heart_rate
-        hrv_sdnn = data.tracker_hrv_sdnn or data.hrv_sdnn
-        sleep_hours = data.tracker_sleep_hours or data.sleep_hours
-        sleep_efficiency = data.tracker_sleep_efficiency or data.sleep_efficiency
-        physical_activity_min = data.tracker_physical_activity_min or data.physical_activity_min
-        work_hours = data.tracker_work_hours or data.work_hours
-        screen_time_hours = data.tracker_screen_time_hours or data.screen_time_hours
-        breaks_per_day = data.tracker_breaks_per_day or data.breaks_per_day
-        sentiment_score = data.tracker_sentiment_score or data.sentiment_score
-        anxiety_score = data.tracker_anxiety_score or data.anxiety_score
+        # Use real-time tracker data if provided, otherwise use assessment data.
+        # Explicit None checks preserve valid zero values (e.g. 0 breaks/day).
+        heart_rate = data.tracker_heart_rate if data.tracker_heart_rate is not None else data.heart_rate
+        hrv_sdnn = data.tracker_hrv_sdnn if data.tracker_hrv_sdnn is not None else data.hrv_sdnn
+        sleep_hours = data.tracker_sleep_hours if data.tracker_sleep_hours is not None else data.sleep_hours
+        sleep_efficiency = data.tracker_sleep_efficiency if data.tracker_sleep_efficiency is not None else data.sleep_efficiency
+        physical_activity_min = data.tracker_physical_activity_min if data.tracker_physical_activity_min is not None else data.physical_activity_min
+        work_hours = data.tracker_work_hours if data.tracker_work_hours is not None else data.work_hours
+        screen_time_hours = data.tracker_screen_time_hours if data.tracker_screen_time_hours is not None else data.screen_time_hours
+        breaks_per_day = data.tracker_breaks_per_day if data.tracker_breaks_per_day is not None else data.breaks_per_day
+        sentiment_score = data.tracker_sentiment_score if data.tracker_sentiment_score is not None else data.sentiment_score
+        anxiety_score = data.tracker_anxiety_score if data.tracker_anxiety_score is not None else data.anxiety_score
         
         assessment = StressAssessment(
             user_id=user_id,

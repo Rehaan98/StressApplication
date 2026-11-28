@@ -86,6 +86,7 @@ class StressPredictor:
         self.rag_engine = StressRAGEngine()
         self.explainer = None
         self.is_loaded = False
+        self._global_importance = None
 
         self.load_artifacts()
 
@@ -184,6 +185,95 @@ class StressPredictor:
             "lime_explanation": lime_res,
             "rag_interventions": rag_interventions,
         }
+
+    def get_global_feature_importance(self, max_samples: int = 200) -> Dict[str, Any]:
+        """
+        True global explanation: mean absolute SHAP value per feature across a
+        sample of the training distribution.
+
+        Unlike a single local explanation, this aggregates over many instances
+        and all stress classes, so it is safe to present as model-level feature
+        importance. Results are cached for the lifetime of the predictor.
+        """
+        if self._global_importance is not None:
+            return self._global_importance
+
+        if not self.is_loaded:
+            self.load_artifacts()
+
+        if not self.is_loaded:
+            weights = [
+                ("total_pss", 0.40),
+                ("hrv_sdnn", 0.25),
+                ("sleep_hours", 0.20),
+                ("anxiety_score", 0.15),
+            ]
+            total = sum(w for _, w in weights)
+            features = [
+                {"feature": name, "importance": round(w / total, 5),
+                 "importance_pct": round(100.0 * w / total, 2)}
+                for name, w in weights
+            ]
+            result = {
+                "method": "heuristic_weights",
+                "model_name": "Heuristic fallback (no trained artifacts)",
+                "sample_size": 0,
+                "features": features,
+            }
+            self._global_importance = result
+            return result
+
+        data_path = os.path.join(os.path.dirname(__file__), "data", "synthetic_stress_data.csv")
+        if not os.path.exists(data_path):
+            raise RuntimeError("Training data sample not available for global explainability.")
+
+        df = pd.read_csv(data_path)
+        if len(df) > max_samples:
+            df = df.sample(n=max_samples, random_state=42)
+        df_engineered = engineer_stress_features(df)
+        X_scaled, _, _ = self.preprocessor.preprocess_df(df_engineered, is_training=False)
+
+        explainer = StressExplainer(self.trainer.best_model, X_scaled)
+        shap_values = explainer.shap_explainer.shap_values(X_scaled)
+
+        if isinstance(shap_values, list):
+            stacked = np.stack([np.asarray(v, dtype=float) for v in shap_values])
+            aggregated = np.abs(stacked).mean(axis=(0, 1))
+        else:
+            arr = np.asarray(shap_values, dtype=float)
+            if arr.ndim == 3:
+                aggregated = np.abs(arr).mean(axis=(0, 2))
+            elif arr.ndim == 2:
+                aggregated = np.abs(arr).mean(axis=0)
+            else:
+                raise RuntimeError("Unexpected SHAP output shape for global importance.")
+
+        aggregated = np.nan_to_num(aggregated, nan=0.0, posinf=0.0, neginf=0.0)
+        total = float(aggregated.sum())
+        features = []
+        for name, score in zip(explainer_feature_names(), aggregated):
+            features.append({
+                "feature": name,
+                "importance": float(np.round(score, 6)),
+                "importance_pct": float(np.round(100.0 * score / total, 2)) if total > 0 else 0.0,
+            })
+        features.sort(key=lambda item: item["importance"], reverse=True)
+
+        result = {
+            "method": "mean_absolute_shap",
+            "model_name": self.trainer.model_name or "trained_model",
+            "sample_size": int(len(X_scaled)),
+            "features": features,
+        }
+        self._global_importance = result
+        return result
+
+
+def explainer_feature_names() -> List[str]:
+    """Feature names in the exact order used by StressExplainer/SHAP."""
+    from ml_engine.src.explainable_ai import FEATURE_NAMES
+
+    return list(FEATURE_NAMES)
 
 
 if __name__ == "__main__":

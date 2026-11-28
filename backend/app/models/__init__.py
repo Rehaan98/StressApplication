@@ -6,6 +6,7 @@ from backend.app.models.rag_coping_log import RAGCopingLog
 from backend.app.models.audit_log import AuditLog
 from backend.app.models.facial_analysis import FacialAnalysis
 from backend.app.models.multimodal import MultimodalAssessment
+from backend.app.models.tracker import TrackerReading
 
 __all__ = [
     "User",
@@ -16,5 +17,6 @@ __all__ = [
     "RAGCopingLog",
     "AuditLog",
     "FacialAnalysis",
-    "MultimodalAssessment"
+    "MultimodalAssessment",
+    "TrackerReading",
 ]

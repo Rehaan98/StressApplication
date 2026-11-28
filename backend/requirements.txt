@@ -21,6 +21,8 @@ shap>=0.44.0
 lime>=0.2.0.1
 opencv-python-headless>=4.10.0,<5.0
 onnxruntime>=1.17.0
+# Live Bluetooth LE heart-rate bridge (server-side; works in Safari too)
+bleak>=0.22.0
 httpx>=0.26.0,<0.28
 pytest>=8.0.0
 pytest-asyncio>=0.23.0

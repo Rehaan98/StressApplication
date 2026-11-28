@@ -34,7 +34,7 @@ Psychological Stress AI is a standalone full-stack application consisting of:
 - **Backend**: FastAPI asynchronous REST API (port 8000)
 - **ML Engine**: Python-based model training, prediction, and explainability
 - **RAG Engine**: TF-IDF knowledge base for coping interventions
-- **Facial Analysis**: Webcam-based emotion recognition using ONNX FER2013 CNN
+- **Facial Analysis**: Webcam-based expression classification using HSEmotion/AffectNet ONNX, with FER+ as an offline fallback; the derived expression index is experimental and is not a validated stress measure.
 - **Database**: SQLite for local development, PostgreSQL for production
 
 The system follows a client-server architecture where the frontend communicates with the backend via RESTful JSON endpoints authenticated with JWT bearer tokens.
@@ -61,12 +61,12 @@ The system provides the following core functions:
 | Role | Characteristics | Permissions |
 |---|---|---|
 | **user** | Registered account holder | Submit self-assessments, view personal predictions and coping strategies |
-| **clinician** | Healthcare professional | View patient assessments, trend analytics, detailed SHAP/LIME breakdown |
-| **admin** | System administrator | User administration, model monitoring, audit log oversight |
+| **clinician** | Reserved clinical role | Currently has the same data access as a `user`; no clinician-specific routes are implemented yet |
+| **admin** | System administrator | User administration (role/activation), model monitoring, audit log access |
 
 ### 2.4 Operating Environment
 - **Frontend**: Modern web browser (Chrome, Firefox, Safari, Edge) with webcam access for facial recognition
-- **Backend**: Python 3.11+, FastAPI, uvicorn
+- **Backend**: Python 3.9+, FastAPI, uvicorn
 - **ML Dependencies**: XGBoost, SHAP, LIME, scikit-learn, pandas, numpy
 - **RAG**: TF-IDF vectorizer, JSON knowledge base
 - **Facial Recognition**: ONNX Runtime, FER2013 model
@@ -74,11 +74,11 @@ The system provides the following core functions:
 - **Deployment**: Local development, Docker Compose, production containers
 
 ### 2.5 Constraints
-- Must use HTTPS for all external communication
+- Production deployments must terminate TLS (HTTPS) in front of the API
 - Passwords must be hashed with bcrypt (minimum 12 work factor)
-- JWT tokens have 7-day expiry (10080 minutes)
-- Webcam frames must not be stored; only anonymized data transmitted
-- System must operate within HIPAA-compliant data handling guidelines
+- JWT access tokens are short-lived; refresh tokens are exchanged at `/api/v1/auth/refresh`
+- Webcam frames must not be stored; only emotion probabilities and stress readings are persisted
+- No HIPAA certification is claimed. Deployments handling real clinical data must complete their own legal/compliance review and add the missing controls (BAA, encryption at rest, retention policy, etc.)
 
 ### 2.6 Assumptions and Dependencies
 - Users have access to a webcam for facial expression analysis (optional feature)
@@ -98,7 +98,7 @@ The system provides the following core functions:
 | **FR-AUTH-002** | The system shall support user login with JWT token generation (HS256 signing) |
 | **FR-AUTH-003** | Passwords shall be hashed using bcrypt with 12 work factor rounds |
 | **FR-AUTH-004** | Access tokens shall have 7-day expiry (10080 minutes) |
-| **FR-AUTH-005** | Role-based access control shall enforce: user (own data), clinician (patient data), admin (all data) |
+| **FR-AUTH-005** | Role-based access control shall enforce: user (own data), clinician (own data until patient-sharing routes are implemented), admin (user administration and audit access) |
 | **FR-AUTH-006** | The system shall validate bearer tokens on protected routes via `get_current_user` |
 | **FR-AUTH-007** | The system shall maintain audit logs of all auth events, predictions, and RAG queries |
 
@@ -144,8 +144,8 @@ The system provides the following core functions:
 | Requirement ID | Requirement |
 |---|---|
 | **FR-FAC-001** | The system shall support webcam-based facial expression recognition |
-| **FR-FAC-002** | The system shall use FER2013 CNN model (8 classes: anger, fear, sadness, surprise, disgust, contempt, neutral, happiness) |
-| **FR-FAC-003** | The system shall analyze frames every 2.5 seconds |
+| **FR-FAC-002** | The system shall use HSEmotion/AffectNet ONNX for eight facial-expression classes, with FER+ as an offline fallback |
+| **FR-FAC-003** | The system shall analyze frames every 3 seconds and smooth the live signal over recent frames |
 | **FR-FAC-004** | The system shall produce live emotion probability bars and continuous 0-100 stress score |
 | **FR-FAC-005** | The system shall map detected emotions to tailored RAG coping interventions |
 | **FR-FAC-006** | The system shall not store facial frames as images (privacy-first) |
@@ -166,7 +166,7 @@ The system provides the following core functions:
 |---|---|
 | **FR-DB-001** | The system shall use SQLite for local development (`stress_ai.db`) |
 | **FR-DB-002** | The system shall support PostgreSQL for production deployments |
-| **FR-DB-003** | The database shall consist of 6 tables: users, stress_assessments, predictions, explainability_logs, rag_coping_logs, audit_logs |
+| **FR-DB-003** | The database shall consist of 9 tables: users, stress_assessments, predictions, explainability_logs, rag_coping_logs, audit_logs, facial_analyses, multimodal_assessments, tracker_readings |
 | **FR-DB-004** | The system shall seed 3 demo accounts: user@stressai.com, admin@stressai.com, dr.sarah@clinic.com |
 | **FR-DB-005** | All predictions, explanations, and retrievals must be persisted for end-to-end auditability |
 
@@ -186,7 +186,7 @@ The system provides the following core functions:
 ### 4.2 Security Requirements
 | Requirement ID | Requirement |
 |---|---|
-| **NF-SEC-001** | All communication shall use HTTPS/TLS encryption |
+| **NF-SEC-001** | Production deployments shall terminate HTTPS/TLS in front of the API |
 | **NF-SEC-002** | Passwords shall be stored using bcrypt with 12 work factor rounds |
 | **NF-SEC-003** | JWT tokens shall be signed using HMAC-SHA256 (HS256) |
 | **NF-SEC-004** | Access tokens shall have 7-day expiry with refresh mechanism |
@@ -220,9 +220,9 @@ The system provides the following core functions:
 ### 4.6 Compliance Requirements
 | Requirement ID | Requirement |
 |---|---|
-| **NF-COMP-001** | System shall follow HIPAA-compliant data handling for psychological data |
-| **NF-COMP-002** | Audit logs shall maintain append-only trail of all system events |
-| **NF-COMP-003** | User consent required before facial analysis processing |
+| **NF-COMP-001** | The system shall not claim HIPAA certification; deployments handling real clinical data must complete their own compliance review |
+| **NF-COMP-002** | Security-relevant events shall be recorded in `audit_logs`; no public API exposes update or delete operations for audit entries |
+| **NF-COMP-003** | The facial-analysis UI shall require explicit user consent before camera activation |
 
 ---
 
@@ -237,7 +237,7 @@ The system provides the following core functions:
 | **UI-004** | Predictions page: stress level display, confidence score, class probabilities |
 | **UI-005** | XAI/Explainability page: SHAP bar charts, LIME decision rules |
 | **UI-006** | RAG Coping page: top-3 interventions with relevance scores |
-| **UI-007** | Facial Stress Scan page: live webcam feed, emotion probabilities, stress score |
+| **UI-007** | Facial Scan page: live webcam feed, expression probabilities, experimental expression index, and scan trends |
 | **UI-008** | Analytics page: multi-dimensional trend charts (Recharts) |
 | **UI-009** | Admin panel: user management, system analytics, audit log oversight |
 | **UI-010** | Settings page: account management, dark mode toggle |
@@ -255,7 +255,7 @@ The system provides the following core functions:
 | **API-008** | Admin endpoints: GET/POST /admin/users, GET /admin/analytics |
 | **API-009** | Reports endpoint: GET /reports/csv |
 | **API-010** | Facial endpoints: POST /facial/scan, GET /facial/status |
-| **API-011** | Tracker endpoints: POST /tracker/data, GET /tracker/history |
+| **API-011** | Tracker endpoints: POST /tracker/ingest, POST /tracker/ingest-with-assessment, GET /tracker/history, GET /tracker/latest |
 
 ### 5.3 Hardware Interfaces
 | Interface ID | Description |
@@ -352,6 +352,66 @@ The system provides the following core functions:
 | details | JSON | NOT NULL | Additional context |
 | created_at | DATETIME | NOT NULL | Timestamp |
 
+#### 6.1.7 facial_analyses Table
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| id | VARCHAR(36) | PK | Unique identifier (UUID) |
+| user_id | VARCHAR(36) | FK → users.id, NOT NULL | Owner of the analysis |
+| dominant_emotion | VARCHAR(50) | NOT NULL | Top FER emotion label |
+| emotion_probabilities | JSON | NOT NULL | Per-emotion probabilities |
+| stress_score | REAL | NOT NULL (0-1) | Facial stress estimate |
+| stress_level | VARCHAR(50) | NOT NULL | Low/Moderate/High/Severe |
+| confidence_score | REAL | NOT NULL (0-1) | Model confidence |
+| model | VARCHAR(50) | NOT NULL | FER model identifier |
+| face_detected | INTEGER | NOT NULL | Whether a face was found |
+| num_faces | INTEGER | NOT NULL | Number of faces detected |
+| source | VARCHAR(50) | NOT NULL | Capture source (e.g. webcam) |
+| created_at | DATETIME | NOT NULL, indexed | Timestamp |
+
+#### 6.1.8 multimodal_assessments Table
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| id | VARCHAR(36) | PK | Unique identifier (UUID) |
+| user_id | VARCHAR(36) | FK → users.id, NOT NULL | Owner of the assessment |
+| assessment_id | VARCHAR(36) | FK → stress_assessments.id | Questionnaire reference (optional) |
+| facial_reading_id | VARCHAR(36) | FK → facial_analyses.id | Facial analysis reference (optional) |
+| voice_transcript | TEXT | Optional | Speech transcript (raw audio is never stored) |
+| overall_score | REAL | NOT NULL (0-1) | Fused stress estimate |
+| overall_category | VARCHAR(50) | NOT NULL | Low/Moderate/High/Severe/Uncertain |
+| confidence | REAL | NOT NULL (0-1) | Fusion confidence |
+| fusion_method | VARCHAR(100) | NOT NULL | Fusion algorithm identifier |
+| fusion_version | VARCHAR(20) | NOT NULL | Fusion algorithm version |
+| available_modalities | JSON | NOT NULL | Modalities that contributed |
+| missing_modalities | JSON | NOT NULL | Modalities that were absent |
+| modality_results | JSON | NOT NULL | Per-modality result payloads |
+| contributing_factors | JSON | NOT NULL | Human-readable drivers |
+| limitations | JSON | NOT NULL | Caveats attached to the result |
+| created_at | DATETIME | NOT NULL, indexed | Timestamp |
+
+#### 6.1.9 tracker_readings Table
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| id | VARCHAR(36) | PK | Unique identifier (UUID) |
+| user_id | VARCHAR(36) | FK → users.id, NOT NULL | Owner of the reading |
+| source | VARCHAR(50) | NOT NULL | Ingestion source (manual/device) |
+| device_name | VARCHAR(120) | Optional | Device or app name |
+| recorded_at | DATETIME | Indexed | When the metrics were measured |
+| heart_rate | REAL | Optional (40-220) | Heart rate (BPM) |
+| hrv_sdnn | REAL | Optional (1-250) | HRV SDNN (ms) |
+| sleep_hours | REAL | Optional (0-24) | Sleep duration |
+| sleep_efficiency | REAL | Optional (0-100) | Sleep efficiency (%) |
+| physical_activity_min | REAL | Optional (0-600) | Daily activity (minutes) |
+| work_hours | REAL | Optional (0-24) | Workload (hours) |
+| screen_time_hours | REAL | Optional (0-24) | Screen time (hours) |
+| breaks_per_day | INTEGER | Optional (0-50) | Break count |
+| sentiment_score | REAL | Optional (-1.0 to +1.0) | Sentiment estimate |
+| anxiety_score | REAL | Optional (0-10) | Anxiety rating |
+| created_at | DATETIME | NOT NULL, indexed | Ingestion timestamp |
+
+Tracker readings are immutable history rows; they are never updated in place. Each
+row may carry a subset of metrics, and the latest non-null value is used when a
+reading is merged into a questionnaire assessment.
+
 ### 6.2 ML Model Artifacts
 | Artifact | File | Contents |
 |---|---|---|
@@ -410,12 +470,12 @@ The system provides the following core functions:
 - Webcam stream accessed via `getUserMedia` API
 - Frames transmitted to backend via base64-encoded JPEG
 - Inference performed via ONNX Runtime with asyncio.to_thread
-- No video/audio storage; only small anonymized frame data for inference
+- No video/audio storage; only small downsampled frames are sent for inference and are not retained
 
 ---
 
 ## 8. Design Constraints
-- **Language**: Python 3.11+, TypeScript/React for frontend
+- **Language**: Python 3.9+, TypeScript/React for frontend
 - **Framework**: FastAPI for backend, Next.js 14 for frontend
 - **Database**: SQLite for development, PostgreSQL for production
 - **Authentication**: JWT (HS256) + bcrypt (12 rounds)
@@ -598,9 +658,9 @@ facialUseCase
     
     User -> Browser: Allow webcam access
     Browser -> User: Stream webcam frames
-    Browser -> ONNX: Send frame every 2.5s (asyncio.to_thread)
+        Browser -> ONNX: Send frame every 3s (asyncio.to_thread)
     ONNX -> Browser: Emotion probabilities (8 classes) + stress score 0-100
-    Browser -> Backend: Send anonymized frame data (base64 JPEG)
+    Browser -> Backend: Send downsampled frame (base64 JPEG, not retained)
     Backend -> ML Model: Stress prediction from facial + questionnaire data
     ML Model -> Backend: Predicted class + confidence
     Backend -> User: Display emotion bars + stress score + tailored RAG interventions

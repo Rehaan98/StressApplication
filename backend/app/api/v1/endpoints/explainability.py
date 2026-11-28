@@ -9,10 +9,21 @@ from backend.app.core.database import get_db
 from backend.app.models.user import User
 from backend.app.models.prediction import Prediction
 from backend.app.models.explainability_log import ExplainabilityLog
-from backend.app.schemas.explainability import ExplainabilityResponse
+from backend.app.schemas.explainability import (
+    ExplainabilityResponse,
+    GlobalFeatureImportanceResponse,
+)
 from backend.app.api.v1.endpoints.auth import get_current_user
+from backend.app.services.ml_service import MLService
 
 router = APIRouter()
+
+@router.get("/global", response_model=GlobalFeatureImportanceResponse)
+async def get_global_feature_importance(
+    current_user: User = Depends(get_current_user)
+):
+    """Model-level feature importance aggregated over the training distribution."""
+    return await MLService.get_global_feature_importance()
 
 @router.get("/{prediction_id}", response_model=ExplainabilityResponse)
 async def get_prediction_explainability(

@@ -23,8 +23,11 @@ from backend.app.services.conversation.response import craft_reply
 GREETING = "Hey! I'm here with you. How are you feeling today?"
 
 
-def start_conversation(user_name: Optional[str] = None) -> Dict[str, Any]:
-    sess = create_session(user_name=user_name)
+def start_conversation(
+    user_name: Optional[str] = None,
+    user_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    sess = create_session(user_name=user_name, user_id=user_id)
     sess.add_turn("assistant", GREETING, greeting=True)
     sess.track_phrasing("greeting")
     return {
@@ -35,24 +38,33 @@ def start_conversation(user_name: Optional[str] = None) -> Dict[str, Any]:
     }
 
 
+def _owned_session(session_id: str, user_id: Optional[str]):
+    """Fetch a session and enforce ownership when both IDs are present."""
+    sess = fetch_session(session_id)
+    if sess is None:
+        raise KeyError(f"Unknown conversation session: {session_id}")
+    if user_id is not None and sess.user_id is not None and sess.user_id != user_id:
+        # Same response as a missing session: never reveal another user's
+        # conversation exists.
+        raise KeyError(f"Unknown conversation session: {session_id}")
+    return sess
+
+
 async def handle_message(
     session_id: str,
     message: str,
     stress_context: Optional[Dict[str, Any]] = None,
     use_llm: bool = True,
+    user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    sess = fetch_session(session_id)
-    if sess is None:
-        raise KeyError(f"Unknown conversation session: {session_id}")
+    sess = _owned_session(session_id, user_id)
     stress = StressContext.from_payload(stress_context)
     result = await craft_reply(sess, message or "", stress, use_llm=use_llm)
     return {"session_id": session_id, **result}
 
 
-def get_history(session_id: str) -> Dict[str, Any]:
-    sess = fetch_session(session_id)
-    if sess is None:
-        raise KeyError(f"Unknown conversation session: {session_id}")
+def get_history(session_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+    sess = _owned_session(session_id, user_id)
     return {
         "session_id": session_id,
         "turns": sess.to_history(),
@@ -64,9 +76,9 @@ def get_history(session_id: str) -> Dict[str, Any]:
     }
 
 
-def end_conversation(session_id: str) -> Dict[str, Any]:
-    sess = fetch_session(session_id)
+def end_conversation(session_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+    sess = _owned_session(session_id, user_id)
     goodbye = "Take care. Be gentle with yourself today. I'm here whenever you want to talk."
-    turns = sess.to_history() if sess else []
+    turns = sess.to_history()
     drop_session(session_id)
     return {"session_id": session_id, "reply": goodbye, "ended": True, "turns": turns}

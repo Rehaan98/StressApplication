@@ -1,8 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { useAuth } from "@/lib/auth";
-import { api } from "@/lib/api";
+import { api, session } from "@/lib/api";
 import { notifyDataUpdated } from "@/lib/liveData";
 import { GlassCard } from "@/components/GlassCard";
 import { LEVEL_LABELS, LEVEL_EXPLANATIONS } from "@/lib/labels";
@@ -173,7 +172,8 @@ function levelColor(level: string): string {
 }
 
 export const VoicePanel: React.FC = () => {
-  const { user } = useAuth();
+  const voiceHistoryStorageKey = `stressai:voice-history:${session.getUser()?.id ?? "guest"}`;
+  const latestVoiceStorageKey = `stressai:latest-voice-reading:${session.getUser()?.id ?? "guest"}`;
   const [isListening, setIsListening] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [voiceScore, setVoiceScore] = useState(0);
@@ -229,6 +229,22 @@ export const VoicePanel: React.FC = () => {
   }
   if (!sessionIdRef.current) sessionIdRef.current = `voice-${Date.now()}`;
 
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(voiceHistoryStorageKey);
+      const saved = raw ? JSON.parse(raw) : [];
+      const recent = Array.isArray(saved)
+        ? saved.filter((item) =>
+            item && Number.isFinite(item.score) && Number.isFinite(item.ts) &&
+            Date.now() - item.ts <= 30 * 24 * 60 * 60 * 1000
+          )
+        : [];
+      setHistory(recent.slice(-8).map((item) => ({ ...item, transcript: "" })));
+    } catch {
+      setHistory([]);
+    }
+  }, [voiceHistoryStorageKey]);
+
   const cleanupAudioGraph = useCallback(() => {
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
@@ -256,6 +272,8 @@ export const VoicePanel: React.FC = () => {
     const score = Math.round(Number(data.stress_score) * 100);
     const level = String(data.stress_level || "Low") as VoiceLevel;
     const conf = Number(data.confidence ?? 0);
+    const timestamp = Date.now();
+    const usable = !data.insufficient_evidence && Number.isFinite(Number(data.stress_score));
 
     setVoiceScore(score);
     setVoiceLevel(level);
@@ -289,22 +307,54 @@ export const VoicePanel: React.FC = () => {
     setQuietWarning(typeof data.quiet_warning === "string" ? data.quiet_warning : null);
     setAudioLevel(typeof data.audio_level === "string" ? data.audio_level : null);
     setShowResults(true);
-    setHistory((prev) =>
-      [
-        ...prev,
-        {
-          id: `${Date.now()}-${prev.length}`,
+    const historyItem: VoiceHistoryItem = {
+      id: `${timestamp}`,
+      score,
+      level,
+      confidence: conf,
+      duration,
+      transcript: spokenText,
+      ts: timestamp,
+    };
+    try {
+      if (usable) {
+        setHistory((prev) => [...prev, historyItem].slice(-8));
+        const rawHistory = sessionStorage.getItem(voiceHistoryStorageKey);
+        const savedHistory = rawHistory ? JSON.parse(rawHistory) : [];
+        const summary = {
+          id: historyItem.id,
           score,
           level,
           confidence: conf,
           duration,
-          transcript: spokenText,
-          ts: Date.now(),
-        },
-      ].slice(-8)
-    );
+          ts: timestamp,
+        };
+        sessionStorage.setItem(
+          voiceHistoryStorageKey,
+          JSON.stringify([...(Array.isArray(savedHistory) ? savedHistory : []), summary].slice(-30))
+        );
+        sessionStorage.setItem(latestVoiceStorageKey, JSON.stringify({
+          stress_score: Number(data.stress_score),
+          stress_level: level,
+          confidence: conf,
+          timestamp,
+          voice_indicators: {
+            score,
+            level,
+            confidence: conf,
+            audio_level: typeof data.audio_level === "string" ? data.audio_level : undefined,
+            voice_tone_score: data.voice_score != null ? Math.round(Number(data.voice_score) * 100) : undefined,
+            words_score: data.text_score != null ? Math.round(Number(data.text_score) * 100) : undefined,
+          },
+        }));
+      } else {
+        sessionStorage.removeItem(latestVoiceStorageKey);
+      }
+    } catch {
+      // Storage can be unavailable in private browsing; the voice check still works.
+    }
     notifyDataUpdated();
-  }, []);
+  }, [voiceHistoryStorageKey, latestVoiceStorageKey]);
 
   const reanalyzeWithText = useCallback(async () => {
     const typed = manualText.trim();
@@ -605,7 +655,7 @@ export const VoicePanel: React.FC = () => {
           : "Could not access the microphone. Please check your device and try again."
       );
     }
-  }, [cleanupAudioGraph, stopTracks, processRecording]);
+  }, [cleanupAudioGraph, stopTracks, processRecording, micDeviceId]);
 
   // Stop everything on unmount
   useEffect(() => {
@@ -635,7 +685,7 @@ export const VoicePanel: React.FC = () => {
   const TrendIcon = trend > 3 ? TrendingUp : trend < -3 ? TrendingDown : Minus;
 
   return (
-    <GlassCard className="p-4 max-w-md w-full">
+    <GlassCard className="p-4 w-full max-w-3xl mx-auto">
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">

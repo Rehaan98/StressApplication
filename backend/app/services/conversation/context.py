@@ -28,6 +28,7 @@ class StressContext:
     trend: Optional[str] = None  # increasing | decreasing | stable
     voice_indicators: Dict[str, Any] = field(default_factory=dict)
     webcam_indicators: Dict[str, Any] = field(default_factory=dict)
+    questionnaire_indicators: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_payload(cls, payload: Optional[Dict[str, Any]]) -> "StressContext":
@@ -60,6 +61,7 @@ class StressContext:
             trend = None
         vi = payload.get("voice_indicators") or {}
         wi = payload.get("webcam_indicators") or {}
+        qi = payload.get("questionnaire_indicators") or {}
         return cls(
             stress_score=score,
             stress_level=level,
@@ -67,6 +69,7 @@ class StressContext:
             trend=trend,
             voice_indicators=dict(vi) if isinstance(vi, dict) else {},
             webcam_indicators=dict(wi) if isinstance(wi, dict) else {},
+            questionnaire_indicators=dict(qi) if isinstance(qi, dict) else {},
         )
 
     def band(self) -> str:
@@ -109,6 +112,7 @@ class ConversationSession:
     last_activity: Optional[str] = None
     last_stress: StressContext = field(default_factory=StressContext)
     user_name: Optional[str] = None
+    user_id: Optional[str] = None
 
     def add_turn(self, role: str, text: str, **meta: Any) -> None:
         self.turns.append({"role": role, "text": text, "ts": time.time(), **meta})
@@ -177,9 +181,12 @@ def prune_expired(max_age_s: Optional[float] = None) -> int:
         return 0
 
 
-def create_session(user_name: Optional[str] = None) -> ConversationSession:
+def create_session(user_name: Optional[str] = None, user_id: Optional[str] = None) -> ConversationSession:
     prune_expired()
-    sess = ConversationSession(user_name=(user_name or "").strip() or None)
+    sess = ConversationSession(
+        user_name=(user_name or "").strip() or None,
+        user_id=user_id,
+    )
     _sessions[sess.session_id] = sess
     return sess
 

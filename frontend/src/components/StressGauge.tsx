@@ -3,9 +3,10 @@ import React from 'react';
 interface StressGaugeProps {
   level: string; // Low, Moderate, High, Severe
   score?: number;
+  labelPrefix?: string;
 }
 
-export const StressGauge: React.FC<StressGaugeProps> = ({ level, score = 65 }) => {
+export const StressGauge: React.FC<StressGaugeProps> = ({ level, score = 65, labelPrefix }) => {
   const getBadgeStyle = (lvl: string) => {
     switch (lvl.toLowerCase()) {
       case 'low':
@@ -26,7 +27,7 @@ export const StressGauge: React.FC<StressGaugeProps> = ({ level, score = 65 }) =
   return (
     <div className="flex flex-col items-center justify-center p-4">
       <div className={`px-4 py-1.5 rounded-full text-sm font-bold border ${config.bg} ${config.color} uppercase tracking-wider mb-4`}>
-        {config.text}
+        {labelPrefix ? `${level} ${labelPrefix}` : config.text}
       </div>
       
       <div className="w-full bg-slate-800 rounded-full h-3.5 p-0.5 border border-slate-700">

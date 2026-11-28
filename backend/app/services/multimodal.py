@@ -340,7 +340,7 @@ async def finalize_modalities(db: AsyncSession, user_id: str,
 
     return {
         "id": record_id,
-        "assessment_id": record_id,
+        "assessment_id": assessment_id or record_id,
         "assessment_timestamp": created_at or datetime.now(timezone.utc),
         "overall_estimate": fused["score"],
         "overall_category": fused["level"],

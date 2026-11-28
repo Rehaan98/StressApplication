@@ -134,6 +134,23 @@ async def test_update_profile_and_password():
         assert update.status_code == 200, update.text
         assert update.json()["full_name"] == "Updated Name"
 
+        # full_name is NOT NULL: an explicit null must be rejected cleanly
+        # instead of surfacing as an internal server error.
+        null_name = await client.put("/api/v1/users/me", json={
+            "full_name": None
+        }, headers=headers)
+        assert null_name.status_code == 400, null_name.text
+        current = await client.get("/api/v1/auth/me", headers=headers)
+        assert current.status_code == 200
+        assert current.json()["full_name"] == "Updated Name"
+
+        # avatar_url is nullable and can still be cleared explicitly.
+        clear_avatar = await client.put("/api/v1/users/me", json={
+            "avatar_url": None
+        }, headers=headers)
+        assert clear_avatar.status_code == 200, clear_avatar.text
+        assert clear_avatar.json()["avatar_url"] is None
+
         pwd = await client.post("/api/v1/users/me/password", json={
             "current_password": "TestPass@2026",
             "new_password": "NewPass@2026"

@@ -9,11 +9,12 @@ GET  /voice/session      → get current session status
 
 import time
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from backend.app.core.database import get_db
 from backend.app.api.v1.endpoints.auth import get_current_user
+from backend.app.services.audit_service import AuditService
 from backend.app.schemas.voice import (
     VoiceAnalyzeRequest,
     VoiceAnalyzeResponse,
@@ -35,6 +36,7 @@ router = APIRouter()
 @router.post("/analyze", response_model=VoiceAnalyzeResponse)
 async def voice_analyze(
     req: VoiceAnalyzeRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -89,6 +91,19 @@ async def voice_analyze(
             except Exception:
                 return None
 
+        await AuditService.record(
+            "VOICE_ANALYZED",
+            user_id=current_user.id,
+            request=request,
+            details={
+                "session_id": session_id,
+                "stress_level": str(result.get("stress_level", "")),
+                "voice_available": bool(result.get("voice_available", True)),
+                "insufficient_evidence": bool(result.get("insufficient_evidence", False)),
+                "transcript_length": len((getattr(req, "transcript", None) or "")),
+            },
+        )
+
         return VoiceAnalyzeResponse(
             stress_score=float(result["stress_score"]),
             confidence=float(result["confidence"]),
@@ -124,20 +139,33 @@ async def voice_analyze(
 @router.post("/start", response_model=VoiceSessionStartResponse)
 async def voice_start_session(
     req: VoiceSessionStartRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     try:
-        reset_conversation_session(req.session_id)
+        reset_conversation_session(req.session_id, user_id=current_user.id)
 
-        manager = get_conversation_manager(req.session_id)
+        manager = get_conversation_manager(req.session_id, user_id=current_user.id)
 
         first_question = manager.get_next_question()
+
+        await AuditService.record(
+            "VOICE_SESSION_STARTED",
+            user_id=current_user.id,
+            request=request,
+            details={"session_id": req.session_id},
+        )
 
         return VoiceSessionStartResponse(
             session_id=req.session_id,
             status="started",
             message=first_question or "Welcome to your stress assessment.",
+        )
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Unknown voice session.",
         )
     except Exception as e:
         raise HTTPException(
@@ -154,11 +182,11 @@ async def voice_process_turn(
     current_user: User = Depends(get_current_user),
 ):
     try:
-        manager = get_conversation_manager(session_id)
+        manager = get_conversation_manager(session_id, user_id=current_user.id)
 
         if not manager.should_continue():
             summary = manager.get_session_summary()
-            reset_conversation_session(session_id)
+            reset_conversation_session(session_id, user_id=current_user.id)
             return VoiceConversationHistory(
                 session_id=session_id,
                 turns=summary.get("turns", []),
@@ -183,6 +211,11 @@ async def voice_process_turn(
             turns=[turn_record],
             total_duration=0.0,
         )
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Unknown voice session.",
+        )
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -197,7 +230,7 @@ async def voice_get_session(
     current_user: User = Depends(get_current_user),
 ):
     try:
-        manager = get_conversation_manager(session_id)
+        manager = get_conversation_manager(session_id, user_id=current_user.id)
 
         summary = manager.get_session_summary()
 
@@ -205,6 +238,11 @@ async def voice_get_session(
             session_id=session_id,
             turns=summary.get("turns", []),
             total_duration=summary.get("duration_seconds", 0.0),
+        )
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Unknown voice session.",
         )
     except Exception as e:
         raise HTTPException(

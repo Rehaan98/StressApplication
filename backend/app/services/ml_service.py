@@ -2,6 +2,7 @@
 ML Inference & XAI Business Logic Service
 """
 
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -15,6 +16,15 @@ from ml_engine.predict import StressPredictor
 predictor_instance = StressPredictor()
 
 class MLService:
+    @staticmethod
+    async def get_global_feature_importance() -> Dict[str, Any]:
+        """Model-level feature importance (mean |SHAP| over the training sample)."""
+        result = predictor_instance.get_global_feature_importance()
+        return {
+            **result,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
     @staticmethod
     async def run_prediction_for_assessment(db: AsyncSession, user_id: str, assessment_id: str) -> tuple[Prediction, Dict[str, Any]]:
         stmt = select(StressAssessment).where(StressAssessment.id == assessment_id)

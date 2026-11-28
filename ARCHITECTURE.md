@@ -97,6 +97,6 @@ The RAG engine connects diagnostic model outputs with evidence-based clinical in
 - **Password Security**: Password hashing with `bcrypt` (12 work factor rounds).
 - **Role-Based Access Control (RBAC)**:
   - `user`: Submit self-assessments, view personal predictions and coping strategies.
-  - `clinician`: View patient assessments, trend analytics, and detailed SHAP/LIME breakdown.
-  - `admin`: User administration, model monitoring, audit log oversight.
-- **Audit Logging**: All auth events, predictions, and RAG queries are stored in an append-only audit trail.
+  - `clinician`: Reserved role; currently has the same access as `user` (no patient-sharing routes yet).
+  - `admin`: User administration (role/activation), model monitoring, and audit-log access.
+- **Audit Logging**: Authentication, prediction, RAG, tracker, multimodal, facial, conversation and admin events are written to `audit_logs` with metadata only (no passwords, transcripts or audio). No API exposes update/delete operations for audit entries.

@@ -30,14 +30,14 @@ const TOOLTIP_STYLE = {
 
 // Static fallback demo data (used when no assessments exist yet)
 const DEMO_TIMELINE = [
-  { date: 'Jun 25', pss: 18, hrv: 62, sleep: 7.5 },
-  { date: 'Jun 28', pss: 22, hrv: 55, sleep: 7.0 },
-  { date: 'Jul 01', pss: 26, hrv: 48, sleep: 6.5 },
-  { date: 'Jul 04', pss: 30, hrv: 40, sleep: 5.5 },
-  { date: 'Jul 08', pss: 28, hrv: 44, sleep: 6.0 },
-  { date: 'Jul 12', pss: 24, hrv: 50, sleep: 6.8 },
-  { date: 'Jul 16', pss: 20, hrv: 58, sleep: 7.2 },
-  { date: 'Jul 20', pss: 22, hrv: 54, sleep: 7.0 },
+  { date: 'Jun 25', pss: 18, hrv: 62 },
+  { date: 'Jun 28', pss: 22, hrv: 55 },
+  { date: 'Jul 01', pss: 26, hrv: 48 },
+  { date: 'Jul 04', pss: 30, hrv: 40 },
+  { date: 'Jul 08', pss: 28, hrv: 44 },
+  { date: 'Jul 12', pss: 24, hrv: 50 },
+  { date: 'Jul 16', pss: 20, hrv: 58 },
+  { date: 'Jul 20', pss: 22, hrv: 54 },
 ];
 
 interface Analytics {
@@ -68,9 +68,17 @@ interface FacialHistoryItem {
   created_at: string;
 }
 
+interface FacialDailyTrend {
+  date: string;
+  average_score: number;
+  average_confidence: number;
+  reading_count: number;
+}
+
 export default function AnalyticsPage() {
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [facialHistory, setFacialHistory] = useState<FacialHistoryItem[]>([]);
+  const [facialDailyTrend, setFacialDailyTrend] = useState<FacialDailyTrend[]>([]);
   const [loading, setLoading] = useState(true);
   const [isDemo, setIsDemo] = useState(false);
   const [lastSynced, setLastSynced] = useState<Date | null>(null);
@@ -84,7 +92,7 @@ export default function AnalyticsPage() {
     try {
       const [analyticsRes, facialRes] = await Promise.allSettled([
         api.getUserAnalytics(),
-        api.getFacialHistory(60),
+        api.getFacialHistory(200),
       ]);
 
       if (analyticsRes.status === 'fulfilled') {
@@ -98,6 +106,7 @@ export default function AnalyticsPage() {
 
       if (facialRes.status === 'fulfilled') {
         setFacialHistory(facialRes.value.items ?? []);
+        setFacialDailyTrend(facialRes.value.daily_trends ?? []);
       }
 
       setLastSynced(new Date());
@@ -129,11 +138,10 @@ export default function AnalyticsPage() {
   // Build chart data from real recent results; use sample data only for a
   // completely new account so real facial-only users never see fake trends.
   const timelineData = (analytics?.timeline_trends?.length ?? 0) > 0
-    ? analytics!.timeline_trends.map(t => ({
+      ? analytics!.timeline_trends.map(t => ({
         date: t.date,
         pss: t.total_pss,
         hrv: t.hrv_sdnn,
-        sleep: t.sleep_hours,
       }))
     : isDemo ? DEMO_TIMELINE : [];
 
@@ -149,13 +157,23 @@ export default function AnalyticsPage() {
         ]
       : [];
 
-  const facialTrend = [...facialHistory].reverse().map((item) => ({
-    name: new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    when: new Date(item.created_at).toLocaleString(),
-    score: item.stress_score,
-    level: item.stress_level,
-    emotion: item.dominant_emotion,
-  }));
+  const facialTrend = facialDailyTrend.length > 0
+    ? facialDailyTrend.map((item) => ({
+        name: item.date,
+        when: item.date,
+        score: item.average_score,
+        level: '',
+        emotion: '',
+        reading_count: item.reading_count,
+      }))
+    : [...facialHistory].reverse().map((item) => ({
+        name: new Date(item.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        when: new Date(item.created_at).toLocaleString(),
+        score: item.stress_score,
+        level: item.stress_level,
+        emotion: item.dominant_emotion,
+        reading_count: 1,
+      }));
   const hasFacialTrend = facialTrend.length > 0;
   const multimodalTrend = analytics?.multimodal_trends ?? [];
   const hasMultimodalTrend = multimodalTrend.length > 0;
@@ -247,7 +265,7 @@ export default function AnalyticsPage() {
               </ResponsiveContainer>
             ) : (
               <p className="text-slate-500 text-sm text-center py-12">
-                No questionnaire checks yet. Take a stress check to start this trend.
+                No questionnaire results yet. Complete the questionnaire to start this trend.
               </p>
             )}
             <p className="text-[11px] text-slate-500 mt-2">
@@ -314,11 +332,12 @@ export default function AnalyticsPage() {
           <GlassCard gradient className="border border-violet-500/20">
             <div className="flex items-center justify-between flex-wrap gap-2 mb-5">
               <h3 className="font-bold text-white text-base flex items-center gap-2">
-                <ScanFace className="w-5 h-5 text-violet-400" /> My Face Scan Trend
+                  <ScanFace className="w-5 h-5 text-violet-400" /> Facial Expression Trend
               </h3>
               {hasFacialTrend && (
                 <span className="text-xs text-slate-400">
-                  {facialHistory.length} recent scans · latest {facialTrend[facialTrend.length - 1]?.score}/100
+                  {facialDailyTrend.length > 0 ? 'Daily averages · ' : `${facialHistory.length} recent samples · `}
+                  latest {facialTrend[facialTrend.length - 1]?.score}/100
                 </span>
               )}
             </div>
@@ -334,19 +353,25 @@ export default function AnalyticsPage() {
                   <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                   <XAxis dataKey="name" stroke="#64748b" fontSize={11} />
                   <YAxis stroke="#64748b" fontSize={11} domain={[0, 100]} />
-                  <Tooltip
-                    contentStyle={TOOLTIP_STYLE}
-                    labelFormatter={(_label, payload) => payload?.[0]?.payload?.when ?? _label}
-                    formatter={(value: any) => [`${value} / 100`, 'Face scan stress']}
-                  />
-                  <Area type="monotone" dataKey="score" stroke="#8b5cf6" strokeWidth={2.5} fill="url(#analyticsFacialGrad)" />
+                    <Tooltip
+                      contentStyle={TOOLTIP_STYLE}
+                      labelFormatter={(_label, payload) => payload?.[0]?.payload?.when ?? _label}
+                      formatter={(value: any, _name: any, item: any) => [
+                        `${value} / 100${item?.payload?.reading_count ? ` · ${item.payload.reading_count} snapshots` : ''}`,
+                        'Expression signal average',
+                      ]}
+                    />
+                    <Area type="monotone" dataKey="score" stroke="#8b5cf6" strokeWidth={2.5} fill="url(#analyticsFacialGrad)" name="Expression signal" />
                 </AreaChart>
               </ResponsiveContainer>
             ) : (
               <p className="text-slate-500 text-sm text-center py-12">
-                No face scans yet. Run a live face scan to add recent readings here.
+                No saved face-expression samples yet. Run a live scan to start this trend.
               </p>
             )}
+            <p className="mt-2 text-[11px] text-slate-500">
+              Daily averages use saved expression snapshots. This experimental signal cannot diagnose stress and may be affected by lighting, pose, and individual expression.
+            </p>
           </GlassCard>
 
           {/* Synchronized multimodal trend */}
@@ -389,24 +414,6 @@ export default function AnalyticsPage() {
               </p>
             </GlassCard>
           )}
-
-          {/* Sleep Quality Timeline */}
-          <GlassCard gradient>
-            <h3 className="font-bold text-white mb-5 text-base">My Sleep Over Time</h3>
-            {timelineData.length > 0 ? (
-              <ResponsiveContainer width="100%" height={200}>
-                <LineChart data={timelineData} margin={{ top: 5, right: 30, left: 0, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                  <XAxis dataKey="date" stroke="#64748b" fontSize={12} />
-                  <YAxis stroke="#64748b" fontSize={12} domain={[4, 10]} />
-                  <Tooltip contentStyle={TOOLTIP_STYLE} />
-                  <Line type="monotone" dataKey="sleep" stroke="#a78bfa" strokeWidth={2.5} dot={{ fill: '#a78bfa', r: 4 }} name="Sleep (hrs)" />
-                </LineChart>
-              </ResponsiveContainer>
-            ) : (
-              <p className="text-slate-500 text-sm text-center py-12">No sleep data yet.</p>
-            )}
-          </GlassCard>
 
         </main>
       </div>

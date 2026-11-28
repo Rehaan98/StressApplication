@@ -941,7 +941,7 @@ def analyze_voice_stress(
 class ConversationManager:
     """Manages the conversation flow for voice assessment."""
     
-    def __init__(self, session_id: str, config: Dict[str, Any] = None):
+    def __init__(self, session_id: str, config: Dict[str, Any] = None, user_id: str = None):
         self.session_id = session_id
         self.config = config or DEFAULT_CONFIG
         self.questions = self.config.get("questions", VOICE_CONVERSATION_QUESTIONS)
@@ -949,6 +949,7 @@ class ConversationManager:
         self.max_turns = 8
         self.start_time = time.time()
         self.turns: List[Dict[str, Any]] = []
+        self.user_id = user_id
     
     def get_next_question(self, previous_response: str = None) -> Optional[str]:
         if self.turn_count >= len(self.questions) or self.turn_count >= self.max_turns:
@@ -981,6 +982,7 @@ class ConversationManager:
             "duration_seconds": round(duration, 2),
             "stress_level": self._classify_level(avg_stress),
             "questions_asked": self.turn_count,
+            "turns": self.turns,
         }
     
     @staticmethod
@@ -996,12 +998,25 @@ class ConversationManager:
 _converstation_instances: Dict[str, ConversationManager] = {}
 
 
-def get_conversation_manager(session_id: str, config: Dict[str, Any] = None) -> ConversationManager:
-    if session_id not in _converstation_instances:
-        _converstation_instances[session_id] = ConversationManager(session_id, config)
-    return _converstation_instances[session_id]
+def get_conversation_manager(
+    session_id: str,
+    config: Dict[str, Any] = None,
+    user_id: str = None,
+) -> ConversationManager:
+    manager = _converstation_instances.get(session_id)
+    if manager is None:
+        manager = ConversationManager(session_id, config, user_id=user_id)
+        _converstation_instances[session_id] = manager
+    elif user_id is not None and manager.user_id is not None and manager.user_id != user_id:
+        # Treat another user's session as missing so IDs cannot be probed.
+        raise KeyError(f"Unknown voice session: {session_id}")
+    return manager
 
 
-def reset_conversation_session(session_id: str) -> None:
-    if session_id in _converstation_instances:
-        del _converstation_instances[session_id]
+def reset_conversation_session(session_id: str, user_id: str = None) -> None:
+    manager = _converstation_instances.get(session_id)
+    if manager is None:
+        return
+    if user_id is not None and manager.user_id is not None and manager.user_id != user_id:
+        raise KeyError(f"Unknown voice session: {session_id}")
+    del _converstation_instances[session_id]

@@ -1,7 +1,11 @@
-import axios, { AxiosError } from 'axios';
+import axios, { AxiosError, AxiosRequestConfig } from 'axios';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
 export { API_BASE_URL };
+
+const TOKEN_KEY = 'token';
+const REFRESH_KEY = 'refresh_token';
+const USER_KEY = 'auth_user';
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -9,24 +13,119 @@ export const apiClient = axios.create({
   timeout: 30000,
 });
 
+// ─── Session helpers ─────────────────────────────────────────────────────────
+// Access tokens are short-lived; the refresh token lets the client renew a
+// session silently instead of logging the user out mid-task.
+
+export const session = {
+  save(tokens: { access_token: string; refresh_token?: string; user?: UserResponse }) {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem(TOKEN_KEY, tokens.access_token);
+    if (tokens.refresh_token) localStorage.setItem(REFRESH_KEY, tokens.refresh_token);
+    if (tokens.user) localStorage.setItem(USER_KEY, JSON.stringify(tokens.user));
+  },
+  saveUser(user: UserResponse) {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+  },
+  clear() {
+    if (typeof window === 'undefined') return;
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(REFRESH_KEY);
+    localStorage.removeItem(USER_KEY);
+  },
+  getAccessToken(): string | null {
+    if (typeof window === 'undefined') return null;
+    return localStorage.getItem(TOKEN_KEY);
+  },
+  getRefreshToken(): string | null {
+    if (typeof window === 'undefined') return null;
+    return localStorage.getItem(REFRESH_KEY);
+  },
+  getUser(): UserResponse | null {
+    if (typeof window === 'undefined') return null;
+    const raw = localStorage.getItem(USER_KEY);
+    if (!raw) return null;
+    try { return JSON.parse(raw) as UserResponse; } catch { return null; }
+  },
+};
+
+let refreshPromise: Promise<string | null> | null = null;
+
+async function refreshAccessToken(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  const refreshToken = session.getRefreshToken();
+  if (!refreshToken) return null;
+
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post(
+        `${API_BASE_URL}/auth/refresh`,
+        { refresh_token: refreshToken },
+        { headers: { 'Content-Type': 'application/json' }, timeout: 15000 }
+      )
+      .then((res) => {
+        const data = res.data;
+        session.save(data);
+        return data.access_token as string;
+      })
+      .catch(() => {
+        session.clear();
+        return null;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
 // Attach bearer token from localStorage on every request
 apiClient.interceptors.request.use((config) => {
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
+  const token = session.getAccessToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
 
-// On 401, clear token (session expired)
+// On 401, try one silent refresh, then retry the original request. Only clear
+// the session if the refresh itself fails (or the retry still returns 401).
 apiClient.interceptors.response.use(
   (res) => res,
-  (err: AxiosError) => {
-    if (err.response?.status === 401 && typeof window !== 'undefined') {
-      localStorage.removeItem('token');
+  async (err: AxiosError) => {
+    const original = err.config as (AxiosRequestConfig & { _retry?: boolean }) | undefined;
+    const url = original?.url || '';
+    const isAuthCall =
+      url.includes('/auth/login') ||
+      url.includes('/auth/register') ||
+      url.includes('/auth/refresh');
+
+    if (
+      err.response?.status === 401 &&
+      original &&
+      !original._retry &&
+      !isAuthCall &&
+      typeof window !== 'undefined'
+    ) {
+      original._retry = true;
+      const token = await refreshAccessToken();
+      if (token) {
+        // Axios may hand back an AxiosHeaders instance, which requires .set();
+        // plain objects can be mutated directly.
+        if (original.headers && typeof (original.headers as { set?: unknown }).set === 'function') {
+          (original.headers as { set: (name: string, value: string) => void }).set(
+            'Authorization',
+            `Bearer ${token}`
+          );
+        } else {
+          original.headers = original.headers ?? {};
+          (original.headers as Record<string, string>).Authorization = `Bearer ${token}`;
+        }
+        return apiClient(original);
+      }
     }
+
     return Promise.reject(err);
   }
 );
@@ -61,6 +160,81 @@ export interface TokenResponse {
   user: UserResponse;
 }
 
+export interface AuditLogEntry {
+  id: string;
+  user_id?: string | null;
+  user_email?: string | null;
+  action: string;
+  ip_address?: string | null;
+  details?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface TrackerReading {
+  id: string;
+  user_id: string;
+  source: string;
+  device_name?: string | null;
+  recorded_at: string;
+  heart_rate?: number | null;
+  hrv_sdnn?: number | null;
+  sleep_hours?: number | null;
+  sleep_efficiency?: number | null;
+  physical_activity_min?: number | null;
+  work_hours?: number | null;
+  screen_time_hours?: number | null;
+  breaks_per_day?: number | null;
+  sentiment_score?: number | null;
+  anxiety_score?: number | null;
+  created_at: string;
+}
+
+export interface TrackerIngestPayload {
+  source?: string;
+  device_name?: string;
+  recorded_at?: string;
+  heart_rate?: number;
+  hrv_sdnn?: number;
+  sleep_hours?: number;
+  sleep_efficiency?: number;
+  physical_activity_min?: number;
+  work_hours?: number;
+  screen_time_hours?: number;
+  breaks_per_day?: number;
+  sentiment_score?: number;
+  anxiety_score?: number;
+}
+
+export interface BleDevice {
+  address: string;
+  name: string;
+  rssi?: number | null;
+  has_heart_rate: boolean;
+}
+
+export interface BleSample {
+  t: number;
+  bpm: number;
+}
+
+export interface BleStatus {
+  available: boolean;
+  connected: boolean;
+  device_name?: string | null;
+  address?: string | null;
+  connected_at?: string | null;
+  heart_rate?: number | null;
+  hrv_sdnn?: number | null;
+  rmssd?: number | null;
+  sensor_contact?: boolean | null;
+  battery?: number | null;
+  samples: BleSample[];
+  last_updated?: string | null;
+  error?: string | null;
+  hint?: string | null;
+  can_control: boolean;
+}
+
 // ─── API Methods ─────────────────────────────────────────────────────────────
 
 export const api = {
@@ -77,6 +251,11 @@ export const api = {
 
   getMe: async (): Promise<UserResponse> => {
     const res = await apiClient.get('/auth/me');
+    return res.data;
+  },
+
+  refreshSession: async (refresh_token: string): Promise<TokenResponse> => {
+    const res = await apiClient.post('/auth/refresh', { refresh_token });
     return res.data;
   },
 
@@ -129,6 +308,17 @@ export const api = {
     return res.data;
   },
 
+  getGlobalExplainability: async () => {
+    const res = await apiClient.get('/explainability/global');
+    return res.data as {
+      method: string;
+      model_name: string;
+      sample_size: number;
+      generated_at?: string | null;
+      features: { feature: string; importance: number; importance_pct: number }[];
+    };
+  },
+
   // RAG
   queryRAG: async (prediction_id?: string, query_text?: string, top_k = 3, emotion?: string) => {
     const res = await apiClient.post('/rag/', { prediction_id, query_text, top_k, emotion });
@@ -146,6 +336,7 @@ export const api = {
     stress_context?: {
       stress_score?: number; stress_level?: string; confidence?: number;
       trend?: string; voice_indicators?: Record<string, unknown>; webcam_indicators?: Record<string, unknown>;
+      questionnaire_indicators?: Record<string, unknown>;
     };
     use_llm?: boolean;
   }) => {
@@ -249,7 +440,7 @@ export const api = {
   transcribeVoice: async (blob: Blob): Promise<{
     transcript: string; provider: string; duration_seconds: number; warning?: string;
   }> => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    const token = session.getAccessToken();
     const form = new FormData();
     const ext = blob.type.includes('mp4') ? 'm4a'
       : blob.type.includes('ogg') ? 'ogg'
@@ -272,8 +463,8 @@ export const api = {
   },
 
   // Facial Expression Analysis
-  analyzeFacial: async (image: string, source = 'webcam') => {
-    const res = await apiClient.post('/facial/analyze', { image, source });
+  analyzeFacial: async (image: string, source = 'webcam', persist = true) => {
+    const res = await apiClient.post('/facial/analyze', { image, source, persist });
     return res.data;
   },
 
@@ -297,6 +488,72 @@ export const api = {
   adminListUsers: async (skip = 0, limit = 100) => {
     const res = await apiClient.get(`/admin/users?skip=${skip}&limit=${limit}`);
     return res.data;
+  },
+
+  adminUpdateUser: async (
+    user_id: string,
+    updates: { role?: string; is_active?: boolean; is_verified?: boolean; full_name?: string }
+  ): Promise<UserResponse> => {
+    const res = await apiClient.patch(`/admin/users/${user_id}`, updates);
+    return res.data;
+  },
+
+  adminAuditLogs: async (params: { skip?: number; limit?: number; action?: string } = {}) => {
+    const query = new URLSearchParams();
+    query.set('skip', String(params.skip ?? 0));
+    query.set('limit', String(params.limit ?? 50));
+    if (params.action) query.set('action', params.action);
+    const res = await apiClient.get(`/admin/audit-logs?${query.toString()}`);
+    return res.data as AuditLogEntry[];
+  },
+
+  // Fitness tracker ingestion
+  trackerIngest: async (data: TrackerIngestPayload) => {
+    const res = await apiClient.post('/tracker/ingest', data);
+    return res.data as { reading: TrackerReading; message: string };
+  },
+
+  trackerIngestWithAssessment: async (data: TrackerIngestPayload) => {
+    const res = await apiClient.post('/tracker/ingest-with-assessment', data);
+    return res.data as {
+      reading: TrackerReading;
+      assessment_id: string;
+      total_pss: number;
+      message: string;
+    };
+  },
+
+  trackerHistory: async (limit = 50) => {
+    const res = await apiClient.get(`/tracker/history?limit=${limit}`);
+    return res.data as TrackerReading[];
+  },
+
+  trackerLatest: async () => {
+    const res = await apiClient.get('/tracker/latest');
+    return res.data as TrackerReading | null;
+  },
+
+  // Live Bluetooth LE bridge (server-side; works in Safari)
+  bleStatus: async () => {
+    const res = await apiClient.get('/tracker/ble/status');
+    return res.data as BleStatus;
+  },
+
+  bleScan: async (timeoutSeconds = 8) => {
+    const res = await apiClient.post('/tracker/ble/scan', {
+      timeout_seconds: timeoutSeconds,
+    });
+    return res.data as { devices: BleDevice[]; hint?: string | null };
+  },
+
+  bleConnect: async (address: string) => {
+    const res = await apiClient.post('/tracker/ble/connect', { address });
+    return res.data as BleStatus;
+  },
+
+  bleDisconnect: async () => {
+    const res = await apiClient.post('/tracker/ble/disconnect');
+    return res.data as BleStatus;
   },
 
   // Reports

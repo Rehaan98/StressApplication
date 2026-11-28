@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from backend.app.core.config import settings
 from backend.app.core.database import engine, Base
 from backend.app.api.v1.api import api_router
+from backend.app.services.ble_tracker import ble_tracker_manager
 
 logger = logging.getLogger("stress_ai")
 
@@ -26,6 +27,7 @@ async def lifespan(app: FastAPI):
         logger.exception("Database initialization failed at startup: %s", e)
         raise
     yield
+    await ble_tracker_manager.shutdown()
 
 app = FastAPI(
     title=settings.PROJECT_NAME,

@@ -1,154 +1,222 @@
 """
 Fitness Tracker Data Ingestion API Endpoints
 
-Allows users to push real-time physiological and activity data from
-wearable devices (Apple Health, Google Fit, Fitbit, Garmin, etc.)
-for immediate use in stress assessments and ML predictions.
+Allows users to push timestamped physiological and activity data from
+wearable devices (Apple Health, Google Fit, Fitbit, Garmin, etc.) or enter
+readings manually. Readings are stored as immutable history and can optionally
+be turned into a stress assessment in the same call.
 """
 
-from typing import Optional
-from fastapi import APIRouter, Depends, status
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, Query, Request, status
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from sqlalchemy import desc
+
 from backend.app.core.database import get_db
 from backend.app.models.user import User
+from backend.app.models.tracker import TrackerReading
 from backend.app.api.v1.endpoints.auth import get_current_user
 from backend.app.schemas.assessment import StressAssessmentCreate
+from backend.app.schemas.tracker import (
+    TrackerIngestRequest,
+    TrackerIngestResponse,
+    TrackerAssessmentResponse,
+    TrackerReadingResponse,
+)
+from backend.app.services.audit_service import AuditService
 from backend.app.services.stress_service import StressService
-from ml_engine.predict import StressPredictor
 
 router = APIRouter()
 
 
+def _assessment_from_tracker(
+    data: TrackerIngestRequest,
+) -> tuple[StressAssessmentCreate, List[str]]:
+    """Build an assessment from a tracker reading.
+
+    Trackers legitimately report wider ranges than a clinical stress
+    assessment accepts (for example a workout heart rate above 160 BPM).
+    Those values stay in the tracker reading, but are omitted here so the
+    assessment schema can fill its neutral default instead of raising a
+    validation error.
+    """
+    payload = {
+        "heart_rate": data.heart_rate,
+        "hrv_sdnn": data.hrv_sdnn,
+        "sleep_hours": data.sleep_hours,
+        "sleep_efficiency": data.sleep_efficiency,
+        "physical_activity_min": data.physical_activity_min,
+        "work_hours": data.work_hours,
+        "screen_time_hours": data.screen_time_hours,
+        "breaks_per_day": data.breaks_per_day,
+        "sentiment_score": data.sentiment_score,
+        "anxiety_score": data.anxiety_score,
+    }
+    dropped: List[str] = []
+    while True:
+        try:
+            return StressAssessmentCreate(**payload), dropped
+        except ValidationError as exc:
+            invalid = {
+                str(error["loc"][0])
+                for error in exc.errors()
+                if error.get("loc") and error["loc"][0] in payload
+            }
+            if not invalid:
+                raise
+            for field in invalid:
+                payload.pop(field, None)
+                dropped.append(field)
+
+
+def _store_reading(db: AsyncSession, user_id: str, data: TrackerIngestRequest) -> TrackerReading:
+    reading = TrackerReading(
+        user_id=user_id,
+        source=(data.source or "manual").strip()[:50],
+        device_name=(data.device_name or "").strip()[:120] or None,
+        recorded_at=data.recorded_at,
+        heart_rate=data.heart_rate,
+        hrv_sdnn=data.hrv_sdnn,
+        sleep_hours=data.sleep_hours,
+        sleep_efficiency=data.sleep_efficiency,
+        physical_activity_min=data.physical_activity_min,
+        work_hours=data.work_hours,
+        screen_time_hours=data.screen_time_hours,
+        breaks_per_day=data.breaks_per_day,
+        sentiment_score=data.sentiment_score,
+        anxiety_score=data.anxiety_score,
+    )
+    # Let the model default populate recorded_at when the client omits it.
+    if reading.recorded_at is None:
+        from datetime import datetime, timezone
+        reading.recorded_at = datetime.now(timezone.utc)
+    db.add(reading)
+    return reading
+
+
 @router.post(
     "/ingest",
+    response_model=TrackerIngestResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Ingest real-time fitness tracker data",
-    description="""
-    Accept real-time physiological and activity data from wearable fitness trackers.
-    
-    Data can be sourced from:
-    - Apple Health
-    - Google Fit
-    - Fitbit
-    - Garmin
-    - Other wearable devices
-    
-    This data will be stored and used for subsequent stress assessments
-    and ML predictions, providing more accurate results than questionnaire-only data.
-    
-    The endpoint is lightweight and intended for frequent polling (e.g., every 5-30 minutes)
-    or WebSocket push from native mobile apps.
-    """,
+    summary="Ingest one fitness-tracker reading",
 )
 async def ingest_tracker_data(
+    data: TrackerIngestRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """
-    Ingest real-time fitness tracker data for the authenticated user.
-    
-    Note: This stores the raw tracker data. A full stress assessment still needs
-    to be created (via the assessment wizard) to generate a complete prediction,
-    but the tracker data will be prioritized in subsequent predictions.
-    """
-    # Create a minimal assessment with just the tracker data
-    # The user can later complete the full PSS-10 questionnaire if desired
-    from backend.app.schemas.assessment import StressAssessmentCreate as SAC
-    
-    # Use neutral defaults for PSS items since user hasn't completed questionnaire
-    # but provide the tracker data for physiological insights
-    data = SAC(
-        pss_q1=2, pss_q2=2, pss_q3=2, pss_q4=2, pss_q5=2,
-        pss_q6=2, pss_q7=2, pss_q8=2, pss_q9=2, pss_q10=2,  # defaults
-        heart_rate=None, hrv_sdnn=None, sleep_hours=None,
-        sleep_efficiency=None, physical_activity_min=None,
-        work_hours=None, screen_time_hours=None, breaks_per_day=None,
-        sentiment_score=None, anxiety_score=None,
-        # Store tracker data in the tracker_ fields
-        tracker_heart_rate=None,
-        tracker_hrv_sdnn=None,
-        tracker_sleep_hours=None,
-        tracker_sleep_efficiency=None,
-        tracker_physical_activity_min=None,
-        tracker_work_hours=None,
-        tracker_screen_time_hours=None,
-        tracker_breaks_per_day=None,
-        tracker_sentiment_score=None,
-        tracker_anxiety_score=None,
+    reading = _store_reading(db, current_user.id, data)
+    await db.commit()
+    await db.refresh(reading)
+
+    await AuditService.record(
+        "TRACKER_READING_INGESTED",
+        user_id=current_user.id,
+        request=request,
+        details={"reading_id": reading.id, "source": reading.source},
     )
-    
-    # We need to handle this differently - let's just return success
-    # and let the user create a full assessment when ready
-    
-    return {
-        "message": "Fitness tracker data ingestion endpoint. "
-                    "Use the /assessment endpoint to create a full stress assessment "
-                    "with tracker data included.",
-        "status": "tracker_endpoint_ready",
-        "user_id": current_user.id
-    }
+    return TrackerIngestResponse(
+        reading=TrackerReadingResponse.model_validate(reading),
+        message="Tracker reading saved.",
+    )
 
 
 @router.post(
     "/ingest-with-assessment",
+    response_model=TrackerAssessmentResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Ingest tracker data and create assessment",
-    description="""
-    Ingest real-time fitness tracker data AND create a stress assessment
-    in a single call.
-    
-    This is the recommended endpoint for integrating with real-time
-    fitness trackers. It combines tracker data ingestion with a minimal
-    stress assessment using default PSS-10 values, allowing immediate
-    ML prediction while the user completes the full questionnaire.
-    """,
+    summary="Ingest tracker data and create a stress assessment",
 )
 async def ingest_tracker_with_assessment(
+    data: TrackerIngestRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """
-    Ingest real-time fitness tracker data AND create a stress assessment.
-    
-    Uses neutral defaults for PSS-10 items (since user hasn't answered)
-    but incorporates real-time physiological data from fitness trackers
-    for immediate stress prediction.
-    """
-    from backend.app.schemas.assessment import StressAssessmentCreate as SAC
-    
-    data = SAC(
-        pss_q1=2, pss_q2=2, pss_q3=2, pss_q4=2, pss_q5=2,
-        pss_q6=2, pss_q7=2, pss_q8=2, pss_q9=2, pss_q10=2,  # defaults
-        heart_rate=None, hrv_sdnn=None, sleep_hours=None,
-        sleep_efficiency=None, physical_activity_min=None,
-        work_hours=None, screen_time_hours=None, breaks_per_day=None,
-        sentiment_score=None, anxiety_score=None,
-        # Store tracker data in the tracker_ fields - these will be
-        # prioritized over None defaults in the service layer
-        tracker_heart_rate=None,
-        tracker_hrv_sdnn=None,
-        tracker_sleep_hours=None,
-        tracker_sleep_efficiency=None,
-        tracker_physical_activity_min=None,
-        tracker_work_hours=None,
-        tracker_screen_time_hours=None,
-        tracker_breaks_per_day=None,
-        tracker_sentiment_score=None,
-        tracker_anxiety_score=None,
+    # PSS items are intentionally left unset: the assessment schema fills the
+    # neutral value (2) for every skipped question. Compatible tracker metrics
+    # are copied into the physiological/workload columns so they are persisted
+    # as part of the assessment and used by the ML pipeline.
+    assessment_data, dropped_metrics = _assessment_from_tracker(data)
+
+    # Add the reading to the same session before creating the assessment.
+    # StressService.create_assessment commits, so the reading and assessment
+    # are written atomically: a validation failure never leaves a partial
+    # reading behind.
+    reading = _store_reading(db, current_user.id, data)
+    assessment = await StressService.create_assessment(db, current_user.id, assessment_data)
+    await db.refresh(reading)
+
+    message = (
+        "Tracker reading saved and a stress assessment was created with "
+        "neutral questionnaire defaults. Complete the Stress Check for a "
+        "full PSS-10 assessment."
     )
-    
-    assessment = await StressService.create_assessment(
-        db, current_user.id, data
+    if dropped_metrics:
+        message += (
+            f" {len(dropped_metrics)} reading value(s) were outside the "
+            "assessment's supported range and used neutral defaults in the "
+            "assessment: "
+            + ", ".join(sorted(dropped_metrics))
+            + ". The full reading is preserved in tracker history."
+        )
+
+    await AuditService.record(
+        "TRACKER_ASSESSMENT_CREATED",
+        user_id=current_user.id,
+        request=request,
+        details={
+            "reading_id": reading.id,
+            "assessment_id": assessment.id,
+            "source": reading.source,
+        },
     )
-    
-    return {
-        "message": "Fitness tracker data ingested and stress assessment created",
-        "assessment_id": assessment.id,
-        "user_id": current_user.id,
-        "total_pss": assessment.total_pss,
-        "heart_rate": assessment.heart_rate,
-        "hrv_sdnn": assessment.hrv_sdnn,
-        "note": "Tracker data fields are stored but neutral PSS defaults used; "
-                "run a full assessment with PSS-10 answers for best accuracy"
-    }
+    return TrackerAssessmentResponse(
+        reading=TrackerReadingResponse.model_validate(reading),
+        assessment_id=assessment.id,
+        total_pss=assessment.total_pss,
+        message=message,
+    )
+
+
+@router.get(
+    "/history",
+    response_model=List[TrackerReadingResponse],
+    summary="List recent tracker readings",
+)
+async def list_tracker_history(
+    limit: int = Query(50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    stmt = (
+        select(TrackerReading)
+        .where(TrackerReading.user_id == current_user.id)
+        .order_by(desc(TrackerReading.recorded_at))
+        .limit(limit)
+    )
+    res = await db.execute(stmt)
+    return list(res.scalars().all())
+
+
+@router.get(
+    "/latest",
+    response_model=Optional[TrackerReadingResponse],
+    summary="Get the most recent tracker reading",
+)
+async def get_latest_tracker_reading(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    stmt = (
+        select(TrackerReading)
+        .where(TrackerReading.user_id == current_user.id)
+        .order_by(desc(TrackerReading.recorded_at))
+        .limit(1)
+    )
+    res = await db.execute(stmt)
+    return res.scalars().first()

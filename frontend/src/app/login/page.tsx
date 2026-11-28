@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Brain, Lock, Mail, ArrowRight } from 'lucide-react';
 import { GlassCard } from '@/components/GlassCard';
-import { api } from '@/lib/api';
+import { api, session } from '@/lib/api';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -21,7 +21,7 @@ export default function LoginPage() {
     try {
       const res = await api.login(email, password);
       if (res.access_token) {
-        localStorage.setItem('token', res.access_token);
+        session.save(res);
         router.push('/dashboard');
       }
     } catch (err: any) {

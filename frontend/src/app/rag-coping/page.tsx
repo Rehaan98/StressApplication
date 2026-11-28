@@ -41,6 +41,7 @@ export default function RagCopingPage() {
   const [loading, setLoading] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [searched, setSearched] = useState(false);
+  const [isDemo, setIsDemo] = useState(true);
 
   // Category pills are derived from the currently visible results so filtering
   // always works with real backend categories, not just the demo list.
@@ -61,11 +62,14 @@ export default function RagCopingPage() {
       const res = await api.queryRAG(undefined, query);
       if (res?.interventions?.length > 0) {
         setResults(res.interventions);
+        setIsDemo(false);
       } else {
         setResults(DEMO_INTERVENTIONS);
+        setIsDemo(true);
       }
     } catch {
       setResults(DEMO_INTERVENTIONS);
+      setIsDemo(true);
     } finally {
       setLoading(false);
     }
@@ -143,12 +147,23 @@ export default function RagCopingPage() {
 
           {/* Results */}
           <div>
-            <div className="flex items-center justify-between mb-5">
-              <h2 className="text-lg font-bold text-white">
+            <div className="flex items-center justify-between mb-5 flex-wrap gap-2">
+              <h2 className="text-lg font-bold text-white flex items-center gap-2">
                 {searched ? `${filteredResults.length} Exercises Found for You` : 'Popular Exercises'}
+                {isDemo && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/40">
+                    Example guidance
+                  </span>
+                )}
               </h2>
               <span className="text-xs text-slate-400">{filteredResults.length} exercises · Best matches first</span>
             </div>
+            {isDemo && (
+              <p className="text-[11px] text-amber-300/80 mb-4">
+                These sample exercises are shown because no personalised matches were returned.
+                {searched ? ' Try a different description or check your connection.' : ' Search above to get matches based on how you feel.'}
+              </p>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
               {filteredResults.map(intervention => (
                 <RagInterventionCard key={intervention.id} intervention={intervention} />

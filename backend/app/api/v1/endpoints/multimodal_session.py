@@ -11,12 +11,13 @@ POST   /multimodal/sessions/{id}/finalize    → final fused + persisted result
 DELETE /multimodal/sessions/{id}             → cancel (drop live memory)
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.database import get_db
 from backend.app.api.v1.endpoints.auth import get_current_user
 from backend.app.models.user import User
+from backend.app.services.audit_service import AuditService
 from backend.app.schemas.multimodal import (
     MultimodalAssessResponse,
     SessionCreateResponse,
@@ -33,10 +34,17 @@ router = APIRouter()
 
 @router.post("/sessions", response_model=SessionCreateResponse)
 async def create_session(
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     sess = ms.create_session(current_user.id)
+    await AuditService.record(
+        "MULTIMODAL_SESSION_CREATED",
+        user_id=current_user.id,
+        request=request,
+        details={"session_id": sess.session_id},
+    )
     return SessionCreateResponse(session_id=sess.session_id,
                                  assessment_status=sess.status,
                                  created_at=sess.created_at)
@@ -127,6 +135,7 @@ async def get_live(
 @router.post("/sessions/{session_id}/finalize", response_model=MultimodalAssessResponse)
 async def finalize(
     session_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -136,12 +145,23 @@ async def finalize(
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
     res.pop("assessment_status", None)  # internal marker; not part of the contract
+    await AuditService.record(
+        "MULTIMODAL_SESSION_FINALIZED",
+        user_id=current_user.id,
+        request=request,
+        details={
+            "session_id": session_id,
+            "record_id": res.get("id"),
+            "overall_category": res.get("overall_category"),
+        },
+    )
     return MultimodalAssessResponse(**res)
 
 
 @router.delete("/sessions/{session_id}")
 async def cancel_session(
     session_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -151,6 +171,12 @@ async def cancel_session(
     except ValueError:
         pass
     ms.drop_session(session_id)
+    await AuditService.record(
+        "MULTIMODAL_SESSION_CANCELLED",
+        user_id=current_user.id,
+        request=request,
+        details={"session_id": session_id},
+    )
     return {"session_id": session_id, "assessment_status": "cancelled"}
 
 

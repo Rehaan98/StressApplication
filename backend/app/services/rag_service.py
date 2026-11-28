@@ -5,6 +5,7 @@ RAG Coping Intervention Business Logic Service
 from typing import List, Dict, Any, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from fastapi import HTTPException, status
 from backend.app.models.prediction import Prediction
 from backend.app.models.explainability_log import ExplainabilityLog
 from backend.app.models.rag_coping_log import RAGCopingLog
@@ -29,15 +30,22 @@ class RAGService:
             stmt = select(Prediction).where(Prediction.id == prediction_id)
             res = await db.execute(stmt)
             pred = res.scalars().first()
-            if pred:
-                stress_level = pred.stress_level
-                
-                # Fetch SHAP drivers
-                xai_stmt = select(ExplainabilityLog).where(ExplainabilityLog.prediction_id == prediction_id)
-                xai_res = await db.execute(xai_stmt)
-                xai_log = xai_res.scalars().first()
-                if xai_log:
-                    top_drivers = xai_log.shap_top_drivers
+            # Object-level authorization: a prediction belongs to exactly one
+            # user. Return 404 (not 403) so the endpoint cannot be used to
+            # probe which prediction IDs exist.
+            if pred is None or pred.user_id != user_id:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Prediction record not found.",
+                )
+            stress_level = pred.stress_level
+
+            # Fetch SHAP drivers
+            xai_stmt = select(ExplainabilityLog).where(ExplainabilityLog.prediction_id == prediction_id)
+            xai_res = await db.execute(xai_stmt)
+            xai_log = xai_res.scalars().first()
+            if xai_log:
+                top_drivers = xai_log.shap_top_drivers
                     
         interventions = rag_engine_instance.retrieve_interventions(
             stress_level=stress_level,

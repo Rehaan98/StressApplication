@@ -2,7 +2,7 @@
 User Pydantic Schemas
 """
 
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime
 from pydantic import BaseModel, EmailStr, Field
 
@@ -24,6 +24,15 @@ class UserUpdate(BaseModel):
 class PasswordChangeRequest(BaseModel):
     current_password: str
     new_password: str = Field(..., min_length=6, max_length=100)
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=10)
+
+class AdminUserUpdate(BaseModel):
+    role: Optional[Literal["admin", "clinician", "user"]] = None
+    is_active: Optional[bool] = None
+    is_verified: Optional[bool] = None
+    full_name: Optional[str] = Field(None, min_length=2, max_length=100)
 
 class UserResponse(UserBase):
     id: str

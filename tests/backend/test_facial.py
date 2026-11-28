@@ -6,8 +6,10 @@ import base64
 import os
 import pytest
 import asyncio
+import numpy as np
 from httpx import AsyncClient
 from backend.app.main import app
+from ml_engine.facial.fer_detector import FacialStressAnalyzer, HSEMOTION_LABELS
 
 TEST_FACE_PATH = "/tmp/lena.jpg"
 TEST_FACE_URL = "https://raw.githubusercontent.com/opencv/opencv/4.x/samples/data/lena.jpg"
@@ -80,6 +82,55 @@ async def test_analyze_face_image(auth_token):
     assert 0 <= data["stress_score"] <= 100
     assert data["stress_level"] in {"Low", "Moderate", "High", "Severe"}
     assert data["confidence_score"] > 0
+    assert set(data["emotion_probabilities"]) == set(HSEMOTION_LABELS)
+    assert sum(data["emotion_probabilities"].values()) == pytest.approx(1.0, abs=0.01)
+    assert data["model"] in {"hsemotion-enet-b0-affectnet", "ferplus-fer2013"}
+
+
+def test_emotion_mapping_supports_every_hsemotion_class(monkeypatch):
+    class FaceCascade:
+        @staticmethod
+        def detectMultiScale(*_args, **_kwargs):
+            return np.asarray([[24, 24, 80, 80]])
+
+    analyzer = FacialStressAnalyzer(download_if_missing=False)
+    monkeypatch.setattr(analyzer, "hsemotion_session", object())
+    monkeypatch.setattr(analyzer, "face_cascade", FaceCascade())
+    frame = np.zeros((128, 128, 3), dtype=np.uint8)
+
+    for index, emotion in enumerate(HSEMOTION_LABELS):
+        probabilities = np.zeros(len(HSEMOTION_LABELS), dtype=np.float32)
+        probabilities[index] = 1.0
+        monkeypatch.setattr(
+            analyzer,
+            "_hsemotion_emotions",
+            lambda _frame, _x, _y, _w, _h, values=probabilities: values,
+        )
+        result = analyzer.analyze_frame(frame)
+        assert result["dominant_emotion"] == emotion
+
+
+@pytest.mark.asyncio
+@no_face_image
+async def test_live_preview_analysis_is_not_persisted(auth_token):
+    async with AsyncClient(app=app, base_url="http://test") as client:
+        before = await client.get(
+            "/api/v1/facial/history?limit=200",
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+        response = await client.post(
+            "/api/v1/facial/analyze",
+            json={"image": _load_face_b64(), "source": "webcam", "persist": False},
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+        after = await client.get(
+            "/api/v1/facial/history?limit=200",
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["id"] is None
+    assert after.json()["total"] == before.json()["total"]
 
 
 @pytest.mark.asyncio
@@ -116,6 +167,8 @@ async def test_facial_history(auth_token):
     assert "items" in data
     assert data["total"] >= 1
     assert "current_stress_score" in data
+    assert data["daily_trends"]
+    assert data["daily_trends"][-1]["reading_count"] >= 1
 
 
 @pytest.mark.asyncio

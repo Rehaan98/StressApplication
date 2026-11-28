@@ -10,11 +10,10 @@ import { StressGauge } from '@/components/StressGauge';
 import {
   AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
 } from 'recharts';
-import { Activity, Heart, Moon, Sun, ClipboardList, Sparkles, Eye, ScanFace, HeartHandshake, Layers } from 'lucide-react';
+import { Activity, Heart, Moon, Sun, ClipboardList, Sparkles, Eye, ScanFace, HeartHandshake, Layers, Mic } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { api } from '@/lib/api';
 import { useLiveData } from '@/lib/liveData';
-import { VoicePanel } from "@/components/VoicePanel";
 
 interface Analytics {
   total_assessments: number;
@@ -107,14 +106,22 @@ export default function DashboardPage() {
               </h1>
               <p className="text-sm text-slate-300 mt-1">Here is how your stress levels are looking right now</p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <Link href="/facial" className="px-5 py-2.5 rounded-xl font-bold text-sm bg-gradient-to-r from-violet-600 to-cyan-500 hover:from-violet-500 hover:to-cyan-400 text-white shadow-lg glow-primary flex items-center gap-2 transition-all">
                 <ScanFace className="w-4 h-4" />
                 Face Stress Scan
               </Link>
+              <Link href="/voice" className="px-5 py-2.5 rounded-xl font-bold text-sm glass-morphism border border-indigo-500/30 text-indigo-200 hover:bg-indigo-500/10 flex items-center gap-2 transition-all">
+                <Mic className="w-4 h-4" />
+                Voice Check
+              </Link>
+              <Link href="/stress-check" className="px-5 py-2.5 rounded-xl font-bold text-sm glass-morphism border border-cyan-500/30 text-cyan-200 hover:bg-cyan-500/10 flex items-center gap-2 transition-all">
+                <Layers className="w-4 h-4" />
+                Stress Check
+              </Link>
               <Link href="/assessment" className="px-5 py-2.5 rounded-xl font-bold text-sm bg-gradient-to-r from-indigo-600 to-cyan-500 hover:from-indigo-500 hover:to-cyan-400 text-white shadow-lg glow-primary flex items-center gap-2 transition-all">
                 <ClipboardList className="w-4 h-4" />
-                Take a Stress Check
+                Take Questionnaire
               </Link>
             </div>
           </div>
@@ -351,9 +358,6 @@ export default function DashboardPage() {
               </div>
             </GlassCard>
           </div>
-
-          {/* Voice Assistance Panel */}
-          <VoicePanel />
 
           {/* Natural conversation companion teaser */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl glass-morphism border border-teal-500/30">

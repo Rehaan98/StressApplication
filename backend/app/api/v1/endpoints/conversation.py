@@ -7,12 +7,13 @@ GET  /conversation/{session_id}     → session history + remembered facts
 DELETE /conversation/{session_id}   → end the session warmly
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.database import get_db
 from backend.app.api.v1.endpoints.auth import get_current_user
 from backend.app.models.user import User
+from backend.app.services.audit_service import AuditService
 from backend.app.schemas.conversation import (
     ConversationStartRequest,
     ConversationStartResponse,
@@ -34,11 +35,21 @@ router = APIRouter()
 @router.post("/start", response_model=ConversationStartResponse)
 async def conversation_start(
     req: ConversationStartRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     try:
-        res = start_conversation(user_name=req.user_name or current_user.full_name)
+        res = start_conversation(
+            user_name=req.user_name or current_user.full_name,
+            user_id=current_user.id,
+        )
+        await AuditService.record(
+            "CONVERSATION_STARTED",
+            user_id=current_user.id,
+            request=request,
+            details={"session_id": res["session_id"]},
+        )
         return ConversationStartResponse(
             session_id=res["session_id"],
             reply=res["reply"],
@@ -69,6 +80,7 @@ async def conversation_message(
             message=message,
             stress_context=req.stress_context.model_dump() if req.stress_context else None,
             use_llm=req.use_llm if req.use_llm is not None else True,
+            user_id=current_user.id,
         )
         return ConversationMessageResponse(**res)
     except KeyError:
@@ -90,7 +102,7 @@ async def conversation_history(
     current_user: User = Depends(get_current_user),
 ):
     try:
-        res = get_history(session_id)
+        res = get_history(session_id, user_id=current_user.id)
         return ConversationHistoryResponse(**res)
     except KeyError:
         raise HTTPException(
@@ -102,10 +114,23 @@ async def conversation_history(
 @router.delete("/{session_id}", response_model=ConversationEndResponse)
 async def conversation_end(
     session_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    res = end_conversation(session_id)
+    try:
+        res = end_conversation(session_id, user_id=current_user.id)
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Unknown conversation session.",
+        )
+    await AuditService.record(
+        "CONVERSATION_ENDED",
+        user_id=current_user.id,
+        request=request,
+        details={"session_id": res["session_id"]},
+    )
     return ConversationEndResponse(
         session_id=res["session_id"], reply=res["reply"], ended=True
     )

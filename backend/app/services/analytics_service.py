@@ -139,15 +139,24 @@ class AnalyticsService:
             if f.stress_level in facial_levels:
                 facial_levels[f.stress_level] += 1
 
-        multimodal_trends = [
-            {
+        multimodal_trends = []
+        for m in reversed(multimodal[:15]):
+            modality_results = m.modality_results or {}
+            voice = modality_results.get("voice") or {}
+            facial = modality_results.get("facial") or {}
+            multimodal_trends.append({
                 "date": m.created_at.strftime("%b %d") if m.created_at else "",
+                "timestamp": m.created_at.isoformat() if m.created_at else None,
                 "category": m.overall_category,
                 "score": round(float(m.overall_score or 0) * 100, 1),
                 "modalities": list(m.available_modalities or []),
-            }
-            for m in reversed(multimodal[:15])
-        ]
+                "voice_score": voice.get("score") if voice.get("available") else None,
+                "voice_level": voice.get("level") if voice.get("available") else None,
+                "voice_confidence": voice.get("confidence") if voice.get("available") else None,
+                "facial_score": facial.get("score") if facial.get("available") else None,
+                "facial_level": facial.get("level") if facial.get("available") else None,
+                "facial_confidence": facial.get("confidence") if facial.get("available") else None,
+            })
 
         return {
             "total_assessments": total_assessments,

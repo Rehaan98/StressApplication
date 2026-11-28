@@ -29,6 +29,7 @@ class StressContextPayload(BaseModel):
     trend: Optional[str] = Field(default=None, description="increasing | decreasing | stable")
     voice_indicators: Dict[str, Any] = Field(default={})
     webcam_indicators: Dict[str, Any] = Field(default={})
+    questionnaire_indicators: Dict[str, Any] = Field(default_factory=dict)
 
 
 class ConversationMessageRequest(BaseModel):
